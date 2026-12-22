@@ -1,8 +1,12 @@
-# Local credentials for the integration tests. Never commit.
+# Local credentials. Never commit.
 .env
 .env.*
+*.env
 
-# Test and coverage output
+# Build and test output
+/dist/
+/rypt
+/rypt.exe
+/rypt-fips
 *.test
 *.out
-/coverage.*
