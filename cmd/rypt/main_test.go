@@ -48,7 +48,7 @@ func fakeAPI(t *testing.T) *atomic.Int32 {
 		}
 
 		var req body
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
 			fail(400, "invalid request body")
 			return
 		}
@@ -68,6 +68,8 @@ func fakeAPI(t *testing.T) *atomic.Int32 {
 				return
 			}
 			json.NewEncoder(w).Encode(body{DataKey: key})
+		case "/v1/keys/" + testKeyID + "/rotate":
+			io.WriteString(w, `{"primary_version":2}`)
 		default:
 			fail(404, "not found")
 		}
@@ -364,6 +366,22 @@ func TestInterruptBlockedRead(t *testing.T) {
 	checkDir(t, dir)
 }
 
+func TestRotate(t *testing.T) {
+	calls := fakeAPI(t)
+	want := "rotated key " + testKeyID + " to version 2\n"
+
+	if out := runRypt(t, 0, "rotate"); out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+	other := "00000000-0000-4000-8000-000000000000"
+	if out := runRypt(t, 1, "rotate", "-k", other); !strings.Contains(out, other+": rypt: status 404") {
+		t.Errorf("output = %q", out)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("%d API calls, want 2", n)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	if out := runRypt(t, 0, "version"); !strings.HasPrefix(out, "rypt ") || len(out) < len("rypt x\n") {
 		t.Errorf("output = %q", out)
@@ -397,6 +415,9 @@ func TestUsage(t *testing.T) {
 		{"encrypt", "-k", "nope", path},
 		{"encrypt", "-k", "", path},
 		{"decrypt", path},
+		{"rotate", "-k", "nope"},
+		{"rotate", "-k", ""},
+		{"rotate", testKeyID},
 		{"decrypt", filepath.Dir(path) + "/.rypt"},
 	} {
 		runRypt(t, 2, args...)
