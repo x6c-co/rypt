@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"uuid"
@@ -21,10 +22,15 @@ const usage = `rypt encrypts and decrypts files. File contents never leave this 
 Usage:
   rypt encrypt [-k KEY_ID] [-o OUTPUT] [-f] FILE
   rypt decrypt [-o OUTPUT] [-f] FILE
+  rypt version
+
+FILE can be - for standard input, and OUTPUT can be - for standard output.
+If decrypt to standard output fails, do not use what it wrote.
 
 Flags:
   -k  ID of the key to encrypt with (default: $RYPT_KEY_ID)
-  -o  output file (default: FILE.rypt to encrypt, FILE without .rypt to decrypt)
+  -o  output file (default: FILE.rypt to encrypt, FILE without .rypt to decrypt,
+      - if FILE is -)
   -f  replace the output file if it exists
 
 Environment:
@@ -43,23 +49,27 @@ func (e usageError) Error() string { return string(e) }
 func main() {
 	// An interrupt cancels ctx, so that the temporary file is removed.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// A second interrupt ends the process at once, in case it is stuck.
+	context.AfterFunc(ctx, stop)
 
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(ctx, os.Args[1:], stdio{os.Stdin, os.Stdout}, os.Stderr))
 }
 
 // run runs the command and returns its exit code: 0 for success, 1 for a
 // failure, and 2 for a usage error.
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, std stdio, stderr io.Writer) int {
 	var out string
 	err := error(usageError("no command given"))
 
 	if len(args) > 0 {
 		switch args[0] {
 		case "encrypt":
-			out, err = encrypt(ctx, args[1:])
+			out, err = encrypt(ctx, args[1:], std)
 		case "decrypt":
-			out, err = decrypt(ctx, args[1:])
+			out, err = decrypt(ctx, args[1:], std)
+		case "version", "-version", "--version":
+			fmt.Fprintln(std.out, "rypt", buildVersion())
+			return 0
 		case "help", "-h", "-help", "--help":
 			err = flag.ErrHelp
 		default:
@@ -70,10 +80,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var usageErr usageError
 	switch {
 	case err == nil:
-		fmt.Fprintln(stdout, "wrote", out)
+		if out != dash {
+			fmt.Fprintln(std.out, "wrote", out)
+		}
 		return 0
 	case errors.Is(err, flag.ErrHelp):
-		fmt.Fprint(stdout, usage)
+		fmt.Fprint(std.out, usage)
 		return 0
 	case errors.As(err, &usageErr):
 		fmt.Fprintf(stderr, "error: %v\nRun \"rypt help\" for usage.\n", err)
@@ -85,7 +97,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // encrypt encrypts a file and returns the path it wrote.
-func encrypt(ctx context.Context, args []string) (string, error) {
+func encrypt(ctx context.Context, args []string, std stdio) (string, error) {
 	fs := flag.NewFlagSet("encrypt", flag.ContinueOnError)
 	key := fs.String("k", os.Getenv("RYPT_KEY_ID"), "")
 	out := fs.String("o", "", "")
@@ -104,6 +116,12 @@ func encrypt(ctx context.Context, args []string) (string, error) {
 	}
 	if *out == "" {
 		*out = in + fileSuffix
+		if in == dash {
+			*out = dash
+		}
+	}
+	if *out == dash && isTerminal(std.out) {
+		return "", usageError("not writing encrypted data to a terminal: use -o or redirect the output")
 	}
 
 	client, err := newClient()
@@ -111,13 +129,13 @@ func encrypt(ctx context.Context, args []string) (string, error) {
 		return "", err
 	}
 
-	return *out, convert(in, *out, *force, func(w io.Writer, r io.Reader) error {
+	return *out, convert(ctx, std, in, *out, *force, func(w io.Writer, r io.Reader) error {
 		return encryptFile(ctx, client, keyID, w, r)
 	})
 }
 
 // decrypt decrypts a file and returns the path it wrote.
-func decrypt(ctx context.Context, args []string) (string, error) {
+func decrypt(ctx context.Context, args []string, std stdio) (string, error) {
 	fs := flag.NewFlagSet("decrypt", flag.ContinueOnError)
 	out := fs.String("o", "", "")
 	force := fs.Bool("f", false, "")
@@ -126,6 +144,9 @@ func decrypt(ctx context.Context, args []string) (string, error) {
 		return "", err
 	}
 
+	if *out == "" && in == dash {
+		*out = dash
+	}
 	if *out == "" {
 		name, ok := strings.CutSuffix(in, fileSuffix)
 		if !ok || name == "" || os.IsPathSeparator(name[len(name)-1]) {
@@ -139,7 +160,7 @@ func decrypt(ctx context.Context, args []string) (string, error) {
 		return "", err
 	}
 
-	return *out, convert(in, *out, *force, func(w io.Writer, r io.Reader) error {
+	return *out, convert(ctx, std, in, *out, *force, func(w io.Writer, r io.Reader) error {
 		return decryptFile(ctx, client, w, r)
 	})
 }
@@ -163,6 +184,15 @@ func parse(fs *flag.FlagSet, args []string) (string, error) {
 	}
 
 	return fs.Arg(0), nil
+}
+
+// buildVersion returns the version that the go command recorded in the binary.
+func buildVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+
+	return "(unknown)"
 }
 
 func newClient() (*rypt.Client, error) {

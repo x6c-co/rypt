@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -80,16 +81,37 @@ func fakeAPI(t *testing.T) *atomic.Int32 {
 	return &calls
 }
 
-// runRypt runs the command, checks its exit code, and returns its output.
+// runRypt runs the command, checks its exit code, and returns everything it
+// printed.
 func runRypt(t *testing.T, wantCode int, args ...string) string {
 	t.Helper()
+	stdout, stderr := pipeRypt(t, wantCode, nil, args...)
+	return string(stdout) + stderr
+}
 
-	var out bytes.Buffer
-	if code := run(t.Context(), args, &out, &out); code != wantCode {
-		t.Fatalf("rypt %s: exit code %d, want %d: %s", strings.Join(args, " "), code, wantCode, out.String())
+// pipeRypt is like runRypt, but gives the command standard input.
+func pipeRypt(t *testing.T, wantCode int, stdin []byte, args ...string) (stdout []byte, stderr string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "stdin"), stdin)
+	in, err := os.Open(filepath.Join(dir, "stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.Create(filepath.Join(dir, "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+
+	var errOut bytes.Buffer
+	if code := run(t.Context(), args, stdio{in, out}, &errOut); code != wantCode {
+		t.Fatalf("rypt %s: exit code %d, want %d: %s", strings.Join(args, " "), code, wantCode, errOut.String())
 	}
 
-	return out.String()
+	return read(t, out.Name()), errOut.String()
 }
 
 func write(t *testing.T, path string, data []byte) {
@@ -253,7 +275,7 @@ func TestOutputAppearsDuringRun(t *testing.T) {
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	write(t, in, nil)
 
-	err := convert(in, out, false, func(w io.Writer, r io.Reader) error {
+	err := convert(t.Context(), stdio{}, in, out, false, func(w io.Writer, r io.Reader) error {
 		write(t, out, []byte("other"))
 		return nil
 	})
@@ -271,10 +293,81 @@ func TestInterrupt(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if code := run(ctx, []string{"encrypt", path}, io.Discard, io.Discard); code != 1 {
+	if code := run(ctx, []string{"encrypt", path}, stdio{}, io.Discard); code != 1 {
 		t.Errorf("exit code = %d", code)
 	}
 	checkDir(t, dir, "a")
+}
+
+func TestPipes(t *testing.T) {
+	fakeAPI(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a")
+	data := make([]byte, 2*chunkSize+1)
+	rand.Read(data)
+
+	// Standard input to standard output, with nothing else in the output.
+	encrypted, _ := pipeRypt(t, 0, data, "encrypt", "-")
+	if got, _ := pipeRypt(t, 0, encrypted, "decrypt", "-"); !bytes.Equal(got, data) {
+		t.Error("the decrypted data differs")
+	}
+
+	// Standard input to a file, and a file to standard output.
+	pipeRypt(t, 0, data, "encrypt", "-o", path, "-")
+	if got, _ := pipeRypt(t, 0, nil, "decrypt", "-o", "-", path); !bytes.Equal(got, data) {
+		t.Error("the decrypted file differs")
+	}
+	checkDir(t, dir, "a")
+
+	// Only checked chunks are written, and the cut is still an error.
+	cut := encrypted[:headerSize+2*(chunkSize+chunkOverhead)]
+	got, stderr := pipeRypt(t, 1, cut, "decrypt", "-")
+	if !bytes.Equal(got, data[:chunkSize]) || !strings.Contains(stderr, "damaged") {
+		t.Errorf("wrote %d bytes, stderr = %q", len(got), stderr)
+	}
+}
+
+func TestAppendToInput(t *testing.T) {
+	calls := fakeAPI(t)
+	path := filepath.Join(t.TempDir(), "a")
+	write(t, path, []byte("hello"))
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if code := run(t.Context(), []string{"encrypt", "-o", "-", path}, stdio{out: f}, io.Discard); code != 1 {
+		t.Errorf("exit code = %d", code)
+	}
+	if got := string(read(t, path)); got != "hello" || calls.Load() != 0 {
+		t.Errorf("file = %q, API calls = %d", got, calls.Load())
+	}
+}
+
+func TestInterruptBlockedRead(t *testing.T) {
+	fakeAPI(t)
+	dir := t.TempDir()
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer w.Close()
+
+	// Nothing is ever written to the pipe.
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if code := run(ctx, []string{"encrypt", "-o", filepath.Join(dir, "a"), "-"}, stdio{in: in}, io.Discard); code != 1 {
+		t.Errorf("exit code = %d", code)
+	}
+	checkDir(t, dir)
+}
+
+func TestVersion(t *testing.T) {
+	if out := runRypt(t, 0, "version"); !strings.HasPrefix(out, "rypt ") || len(out) < len("rypt x\n") {
+		t.Errorf("output = %q", out)
+	}
 }
 
 func TestAPIError(t *testing.T) {
