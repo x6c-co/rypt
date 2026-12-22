@@ -1,0 +1,12 @@
+# Local credentials. Never commit.
+.env
+.env.*
+*.env
+
+# Build and test output
+/dist/
+/rypt
+/rypt.exe
+/rypt-fips
+*.test
+*.out

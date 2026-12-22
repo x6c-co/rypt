@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to publish the release
+      id-token: write # to sign the attestation
+      attestations: write # to store the attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The newest Go release, so that binaries get its security fixes.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false # build from a clean module cache
+
+      - name: Test
+        run: go test -race ./...
+      - name: Test in strict FIPS 140 mode
+        env:
+          GOFIPS140: certified
+        run: GODEBUG=fips140=only go test ./...
+
+      - name: Build
+        run: scripts/build.sh
+      - name: Check the binaries
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "$(dist/rypt-linux-amd64 version)" = "rypt $TAG"
+          test "$(GODEBUG=fips140=only dist/rypt-fips-linux-amd64 version)" = "rypt $TAG"
+          for f in dist/rypt-fips-*; do
+            go version -m "$f" | grep 'DefaultGODEBUG=.*fips140=on' > /dev/null
+          done
+
+      # Records that this workflow built the files from the tagged commit.
+      # "gh attestation verify" checks it.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      # A tag with a suffix, such as v1.2.0-rc.1, is a pre-release.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=
+          case "$TAG" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes $prerelease
