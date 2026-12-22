@@ -1,0 +1,409 @@
+openapi: 3.1.0
+info:
+  title: rypt.sh API
+  version: 0.1.0
+  description: |
+    Wraps and unwraps data keys with an account's keys.
+
+    Every request needs an API key, sent as `Authorization: Bearer <api key>`.
+
+    An account has keys, each at `/v1/keys/{id}`. A key has one or more key
+    versions: 256-bit AES keys that the server stores encrypted by the root
+    key, a Cloud KMS key held in an HSM. Wrapping a data key encrypts it with
+    the key's primary key version. A wrapped data key records the version
+    number of the key version that encrypted it, so it still unwraps after
+    the key is rotated. Only the account that owns a key can use it. The
+    server does not store data keys or wrapped data keys.
+
+    Data keys and wrapped data keys travel as standard base64 with padding.
+    Every response is JSON, errors included; an error body has one field,
+    `error`. A path that does not exist returns 404, and a method a path does
+    not support returns 405 with an `Allow` header.
+servers:
+  - url: https://api.rypt.sh
+security:
+  - apiKey: []
+paths:
+  /:
+    get:
+      operationId: hello
+      summary: Check an API key
+      description: Returns a greeting if the API key is valid.
+      responses:
+        "200":
+          description: The API key is valid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HelloResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /v1/keys/{id}:
+    parameters:
+      - $ref: "#/components/parameters/KeyID"
+    get:
+      operationId: getKey
+      summary: Get a key
+      description: >-
+        Returns information about a key. The response never includes key
+        material.
+      responses:
+        "200":
+          description: The key was found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Key"
+              example:
+                id: b304a5c5-e2f4-4073-bb10-2bbd8ddb0714
+                primary_version: 1
+                created_at: "2026-12-21T12:36:59.123456Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/KeyNotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /v1/keys/{id}/metrics:
+    parameters:
+      - $ref: "#/components/parameters/KeyID"
+    get:
+      operationId: getKeyMetrics
+      summary: Get a key's metrics
+      description: >-
+        Returns how many times each version of a key has wrapped and
+        unwrapped a data key. Failed requests are not counted. A count can
+        occasionally be slightly low, because a wrap or unwrap still succeeds
+        if the server cannot record it.
+      responses:
+        "200":
+          description: The key was found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KeyMetrics"
+              example:
+                versions:
+                  - version: 1
+                    wraps: 120
+                    unwraps: 340
+                  - version: 2
+                    wraps: 15
+                    unwraps: 4
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/KeyNotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /v1/keys/{id}/wrap:
+    parameters:
+      - $ref: "#/components/parameters/KeyID"
+    post:
+      operationId: wrapDataKey
+      summary: Wrap a data key
+      description: |
+        Encrypts a data key with the key's primary key version and returns
+        the wrapped data key, which only this key can unwrap.
+
+        If the request has no data key (no body, an empty object, or an empty
+        `data_key`), the server generates a random 32-byte data key and
+        returns it with the wrapped data key.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WrapRequest"
+            examples:
+              clientDataKey:
+                summary: Wrap a data key the client made
+                value:
+                  data_key: KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=
+              generateDataKey:
+                summary: Have the server generate the data key
+                value: {}
+      responses:
+        "200":
+          description: The data key was wrapped.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WrapResponse"
+              examples:
+                clientDataKey:
+                  summary: The client sent the data key
+                  value:
+                    wrapped_data_key: AQAAAAEqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=
+                generatedDataKey:
+                  summary: The server generated the data key
+                  value:
+                    data_key: KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=
+                    wrapped_data_key: AQAAAAEqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=
+        "400":
+          description: >-
+            The body is not a JSON object of the right shape (an unknown
+            field, or a data key that is not valid base64), or the data key is
+            longer than 1024 bytes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalidBody:
+                  value:
+                    error: invalid request body
+                dataKeyTooLarge:
+                  value:
+                    error: data_key must be at most 1024 bytes
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/KeyNotFound"
+        "413":
+          $ref: "#/components/responses/ContentTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /v1/keys/{id}/unwrap:
+    parameters:
+      - $ref: "#/components/parameters/KeyID"
+    post:
+      operationId: unwrapDataKey
+      summary: Unwrap a data key
+      description: >-
+        Returns the data key inside a wrapped data key that
+        `POST /v1/keys/{id}/wrap` made with the same key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UnwrapRequest"
+            example:
+              wrapped_data_key: AQAAAAEqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=
+      responses:
+        "200":
+          description: The data key was unwrapped.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnwrapResponse"
+              example:
+                data_key: KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=
+        "400":
+          description: >-
+            The body is not a JSON object of the right shape,
+            `wrapped_data_key` is missing or empty, or the wrapped data key
+            cannot be unwrapped with this key: another key made it, or it was
+            changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalidBody:
+                  value:
+                    error: invalid request body
+                missingWrappedDataKey:
+                  value:
+                    error: wrapped_data_key is required
+                notValidForKey:
+                  value:
+                    error: wrapped_data_key is not valid for this key
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/KeyNotFound"
+        "413":
+          $ref: "#/components/responses/ContentTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+components:
+  parameters:
+    KeyID:
+      name: id
+      in: path
+      required: true
+      description: The ID of one of the account's keys.
+      schema:
+        type: string
+        format: uuid
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: An API key issued to the account.
+  headers:
+    NoStore:
+      description: The response holds key material, so it must not be cached.
+      schema:
+        type: string
+        const: no-store
+  schemas:
+    Key:
+      type: object
+      required:
+        - id
+        - primary_version
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The key's ID.
+        primary_version:
+          type: integer
+          format: int32
+          minimum: 1
+          description: >-
+            The version number of the key's primary key version, the one that
+            wraps data keys.
+        created_at:
+          type: string
+          format: date-time
+          description: When the key was created, in UTC.
+    KeyMetrics:
+      type: object
+      required:
+        - versions
+      properties:
+        versions:
+          type: array
+          minItems: 1
+          description: >-
+            Every version of the key, in order of version number, including
+            versions that have not been used.
+          items:
+            type: object
+            required:
+              - version
+              - wraps
+              - unwraps
+            properties:
+              version:
+                type: integer
+                format: int32
+                minimum: 1
+                description: The version number.
+              wraps:
+                type: integer
+                format: int64
+                minimum: 0
+                description: How many data keys this version has wrapped.
+              unwraps:
+                type: integer
+                format: int64
+                minimum: 0
+                description: How many wrapped data keys this version has unwrapped.
+    WrapRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        data_key:
+          type: string
+          contentEncoding: base64
+          maxLength: 1368
+          description: >-
+            The data key to wrap, 1 to 1024 bytes. Leave it out, or send an
+            empty string, to have the server generate a 32-byte data key.
+    WrapResponse:
+      type: object
+      required:
+        - wrapped_data_key
+      properties:
+        data_key:
+          type: string
+          contentEncoding: base64
+          description: >-
+            The generated 32-byte data key. Present only when the server
+            generated it.
+        wrapped_data_key:
+          $ref: "#/components/schemas/WrappedDataKey"
+    UnwrapRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - wrapped_data_key
+      properties:
+        wrapped_data_key:
+          $ref: "#/components/schemas/WrappedDataKey"
+    UnwrapResponse:
+      type: object
+      required:
+        - data_key
+      properties:
+        data_key:
+          type: string
+          contentEncoding: base64
+          description: The data key that was wrapped.
+    WrappedDataKey:
+      type: string
+      contentEncoding: base64
+      description: >-
+        An opaque wrapped data key from `POST /v1/keys/{id}/wrap`. Only the
+        key that made it can unwrap it.
+    HelloResponse:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          examples:
+            - Hello, World!
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          description: A short, lowercase description of what went wrong.
+  responses:
+    Unauthorized:
+      description: The `Authorization` header is missing, or the API key is not valid.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: unauthorized
+    KeyNotFound:
+      description: >-
+        The account has no key with this ID. An ID that is not a UUID gets
+        the same response.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: not found
+    ContentTooLarge:
+      description: The request body is larger than 8 KiB.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: request entity too large
+    InternalServerError:
+      description: The server failed, for example in a call to Cloud KMS.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: internal server error
