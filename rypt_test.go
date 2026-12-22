@@ -241,6 +241,18 @@ func TestGetKeyMetrics(t *testing.T) {
 	}
 }
 
+func TestRotateKey(t *testing.T) {
+	c := serveExpecting(t, "POST", "/v1/keys/"+testKeyID+"/rotate", "", `{"primary_version":2}`)
+
+	got, err := c.RotateKey(context.Background(), testKeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PrimaryVersion != 2 {
+		t.Errorf("PrimaryVersion = %d, want 2", got.PrimaryVersion)
+	}
+}
+
 // calls has every method that takes a key ID.
 var calls = map[string]func(c *Client, keyID string) error{
 	"Wrap": func(c *Client, keyID string) error {
@@ -257,6 +269,10 @@ var calls = map[string]func(c *Client, keyID string) error{
 	},
 	"GetKeyMetrics": func(c *Client, keyID string) error {
 		_, err := c.GetKeyMetrics(context.Background(), keyID)
+		return err
+	},
+	"RotateKey": func(c *Client, keyID string) error {
+		_, err := c.RotateKey(context.Background(), keyID)
 		return err
 	},
 }

@@ -22,20 +22,24 @@ const usage = `rypt encrypts and decrypts files. File contents never leave this 
 Usage:
   rypt encrypt [-k KEY_ID] [-o OUTPUT] [-f] FILE
   rypt decrypt [-o OUTPUT] [-f] FILE
+  rypt rotate [-k KEY_ID]
   rypt version
+
+rotate adds a new version to a key, for encrypting from then on. Files that
+were encrypted before still decrypt, and are not changed.
 
 FILE can be - for standard input, and OUTPUT can be - for standard output.
 If decrypt to standard output fails, do not use what it wrote.
 
 Flags:
-  -k  ID of the key to encrypt with (default: $RYPT_KEY_ID)
+  -k  ID of the key to encrypt with or rotate (default: $RYPT_KEY_ID)
   -o  output file (default: FILE.rypt to encrypt, FILE without .rypt to decrypt,
       - if FILE is -)
   -f  replace the output file if it exists
 
 Environment:
   RYPT_API_KEY  API key (required)
-  RYPT_KEY_ID   ID of the key to encrypt with
+  RYPT_KEY_ID   ID of the key to encrypt with or rotate
   RYPT_API_URL  API base URL (default: https://api.rypt.sh)
 `
 
@@ -58,15 +62,17 @@ func main() {
 // run runs the command and returns its exit code: 0 for success, 1 for a
 // failure, and 2 for a usage error.
 func run(ctx context.Context, args []string, std stdio, stderr io.Writer) int {
-	var out string
+	var msg string
 	err := error(usageError("no command given"))
 
 	if len(args) > 0 {
 		switch args[0] {
 		case "encrypt":
-			out, err = encrypt(ctx, args[1:], std)
+			msg, err = encrypt(ctx, args[1:], std)
 		case "decrypt":
-			out, err = decrypt(ctx, args[1:], std)
+			msg, err = decrypt(ctx, args[1:], std)
+		case "rotate":
+			msg, err = rotate(ctx, args[1:])
 		case "version", "-version", "--version":
 			fmt.Fprintln(std.out, "rypt", buildVersion())
 			return 0
@@ -80,8 +86,8 @@ func run(ctx context.Context, args []string, std stdio, stderr io.Writer) int {
 	var usageErr usageError
 	switch {
 	case err == nil:
-		if out != dash {
-			fmt.Fprintln(std.out, "wrote", out)
+		if msg != "" {
+			fmt.Fprintln(std.out, msg)
 		}
 		return 0
 	case errors.Is(err, flag.ErrHelp):
@@ -96,23 +102,19 @@ func run(ctx context.Context, args []string, std stdio, stderr io.Writer) int {
 	}
 }
 
-// encrypt encrypts a file and returns the path it wrote.
+// encrypt encrypts a file and returns the message to print.
 func encrypt(ctx context.Context, args []string, std stdio) (string, error) {
 	fs := flag.NewFlagSet("encrypt", flag.ContinueOnError)
 	key := fs.String("k", os.Getenv("RYPT_KEY_ID"), "")
 	out := fs.String("o", "", "")
 	force := fs.Bool("f", false, "")
-	in, err := parse(fs, args)
+	in, err := parseFile(fs, args)
 	if err != nil {
 		return "", err
 	}
-
-	if *key == "" {
-		return "", usageError("no key ID: use -k or set RYPT_KEY_ID")
-	}
-	keyID, err := uuid.Parse(*key)
+	keyID, err := parseKeyID(*key)
 	if err != nil {
-		return "", usageError(fmt.Sprintf("key ID %q is not a UUID", *key))
+		return "", err
 	}
 	if *out == "" {
 		*out = in + fileSuffix
@@ -129,17 +131,19 @@ func encrypt(ctx context.Context, args []string, std stdio) (string, error) {
 		return "", err
 	}
 
-	return *out, convert(ctx, std, in, *out, *force, func(w io.Writer, r io.Reader) error {
+	err = convert(ctx, std, in, *out, *force, func(w io.Writer, r io.Reader) error {
 		return encryptFile(ctx, client, keyID, w, r)
 	})
+
+	return wrote(*out), err
 }
 
-// decrypt decrypts a file and returns the path it wrote.
+// decrypt decrypts a file and returns the message to print.
 func decrypt(ctx context.Context, args []string, std stdio) (string, error) {
 	fs := flag.NewFlagSet("decrypt", flag.ContinueOnError)
 	out := fs.String("o", "", "")
 	force := fs.Bool("f", false, "")
-	in, err := parse(fs, args)
+	in, err := parseFile(fs, args)
 	if err != nil {
 		return "", err
 	}
@@ -160,20 +164,80 @@ func decrypt(ctx context.Context, args []string, std stdio) (string, error) {
 		return "", err
 	}
 
-	return *out, convert(ctx, std, in, *out, *force, func(w io.Writer, r io.Reader) error {
+	err = convert(ctx, std, in, *out, *force, func(w io.Writer, r io.Reader) error {
 		return decryptFile(ctx, client, w, r)
 	})
+
+	return wrote(*out), err
 }
 
-// parse parses a command's flags and returns its one argument, the input
-// file.
-func parse(fs *flag.FlagSet, args []string) (string, error) {
+// rotate rotates a key and returns the message to print.
+func rotate(ctx context.Context, args []string) (string, error) {
+	fs := flag.NewFlagSet("rotate", flag.ContinueOnError)
+	key := fs.String("k", os.Getenv("RYPT_KEY_ID"), "")
+	if err := parse(fs, args); err != nil {
+		return "", err
+	}
+	// Such as a key ID without -k, which must not rotate the default key.
+	if fs.NArg() > 0 {
+		return "", usageError(fmt.Sprintf("unexpected argument %q: use -k to give a key ID", fs.Arg(0)))
+	}
+	keyID, err := parseKeyID(*key)
+	if err != nil {
+		return "", err
+	}
+
+	client, err := newClient()
+	if err != nil {
+		return "", err
+	}
+
+	res, err := client.RotateKey(ctx, keyID.String())
+	if err != nil {
+		return "", fmt.Errorf("rotate key %s: %w", keyID, err)
+	}
+
+	return fmt.Sprintf("rotated key %s to version %d", keyID, res.PrimaryVersion), nil
+}
+
+// wrote returns the message for a written file. There is none for standard
+// output, where it would be part of the data.
+func wrote(out string) string {
+	if out == dash {
+		return ""
+	}
+
+	return "wrote " + out
+}
+
+func parseKeyID(s string) (uuid.UUID, error) {
+	if s == "" {
+		return uuid.UUID{}, usageError("no key ID: use -k or set RYPT_KEY_ID")
+	}
+	id, err := uuid.Parse(s)
+	if err != nil {
+		return uuid.UUID{}, usageError(fmt.Sprintf("key ID %q is not a UUID", s))
+	}
+
+	return id, nil
+}
+
+// parse parses a command's flags.
+func parse(fs *flag.FlagSet, args []string) error {
 	fs.SetOutput(io.Discard) // run prints the error
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return "", err
-		}
-		return "", usageError(err.Error())
+	err := fs.Parse(args)
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
+		return usageError(err.Error())
+	}
+
+	return err
+}
+
+// parseFile parses a command's flags and returns its one argument, the input
+// file.
+func parseFile(fs *flag.FlagSet, args []string) (string, error) {
+	if err := parse(fs, args); err != nil {
+		return "", err
 	}
 
 	switch {

@@ -98,6 +98,32 @@ paths:
           $ref: "#/components/responses/KeyNotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
+  /v1/keys/{id}/rotate:
+    parameters:
+      - $ref: "#/components/parameters/KeyID"
+    post:
+      operationId: rotateKey
+      summary: Rotate a key
+      description: >-
+        Adds a new key version to the key and makes it the primary key
+        version, so later wraps use it. Data keys wrapped by earlier versions
+        still unwrap. Every successful request adds a version, so repeating a
+        request rotates the key again. The request has no body.
+      responses:
+        "200":
+          description: The key was rotated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RotateKeyResponse"
+              example:
+                primary_version: 2
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/KeyNotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /v1/keys/{id}/wrap:
     parameters:
       - $ref: "#/components/parameters/KeyID"
@@ -303,6 +329,18 @@ components:
                 format: int64
                 minimum: 0
                 description: How many wrapped data keys this version has unwrapped.
+    RotateKeyResponse:
+      type: object
+      required:
+        - primary_version
+      properties:
+        primary_version:
+          type: integer
+          format: int32
+          minimum: 1
+          description: >-
+            The version number of the new key version, which is now the key's
+            primary key version.
     WrapRequest:
       type: object
       additionalProperties: false
