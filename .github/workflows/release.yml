@@ -15,6 +15,23 @@ jobs:
       id-token: write # to sign the attestation
       attestations: write # to store the attestation
     steps:
+      # A missing secret arrives as an empty string, and quill would then make
+      # a signature without a certificate.
+      - name: Check the signing secrets
+        env:
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          for name in MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_KEY MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The secret $name is not set. See docs/releasing.md."
+              exit 1
+            fi
+          done
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -43,6 +60,26 @@ jobs:
           for f in dist/rypt-fips-*; do
             go version -m "$f" | grep 'DefaultGODEBUG=.*fips140=on' > /dev/null
           done
+
+      # quill signs macOS binaries on Linux, and has Apple notarize them. It
+      # fails if Apple rejects one or does not answer in 15 minutes.
+      - name: Install quill
+        run: GOBIN="$RUNNER_TEMP" go install github.com/anchore/quill/cmd/quill@v0.7.1
+      - name: Sign and notarize the macOS binaries
+        env:
+          QUILL_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          QUILL_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          QUILL_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          QUILL_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          QUILL_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          for f in dist/*-darwin-*; do
+            "$RUNNER_TEMP/quill" sign-and-notarize --identity rypt "$f"
+          done
+
+      # After signing, which changes the files.
+      - name: Make the checksums
+        run: cd dist && sha256sum rypt* > SHA256SUMS
 
       # Records that this workflow built the files from the tagged commit.
       # "gh attestation verify" checks it.

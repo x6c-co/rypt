@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the release binaries into dist/, each in a regular and a FIPS 140
-# version, with their checksums.
+# version. The release workflow signs the macOS ones afterwards.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -22,6 +22,3 @@ for os in linux darwin windows; do
 		done
 	done
 done
-
-cd dist
-sha256sum rypt* > SHA256SUMS
