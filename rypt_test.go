@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 )
 
 const (
@@ -154,10 +156,131 @@ func TestWrapBadResponse(t *testing.T) {
 	}
 }
 
-func TestWrapEmptyKeyID(t *testing.T) {
-	c := serve(t, 200, `{"wrapped_data_key":"AQID"}`)
-	if _, err := c.Wrap(context.Background(), WrapRequest{DataKey: []byte("key")}); err == nil {
+// serveExpecting starts a server that checks each request and gives the
+// response, and returns a client for it.
+func serveExpecting(t *testing.T, method, path, body, response string) *Client {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method || r.URL.Path != path {
+			t.Errorf("request = %s %s, want %s %s", r.Method, r.URL.Path, method, path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+			t.Errorf("Authorization = %q", got)
+		}
+		got, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if string(got) != body {
+			t.Errorf("body = %s, want %s", got, body)
+		}
+		io.WriteString(w, response)
+	}))
+	t.Cleanup(srv.Close)
+
+	return New("test-key", WithURL(srv.URL))
+}
+
+func TestUnwrap(t *testing.T) {
+	c := serveExpecting(t, "POST", "/v1/keys/"+testKeyID+"/unwrap",
+		`{"wrapped_data_key":"AQID"}`, `{"data_key":"`+testDataKey+`"}`)
+
+	res, err := c.Unwrap(context.Background(), UnwrapRequest{KeyID: testKeyID, WrappedDataKey: []byte{1, 2, 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := bytes.Repeat([]byte("*"), 32); !bytes.Equal(res.DataKey, want) {
+		t.Errorf("DataKey = %v, want %v", res.DataKey, want)
+	}
+}
+
+func TestUnwrapEmptyWrappedDataKey(t *testing.T) {
+	c := serve(t, 200, `{"data_key":"AQID"}`)
+	if _, err := c.Unwrap(context.Background(), UnwrapRequest{KeyID: testKeyID}); err == nil {
 		t.Error("err = nil")
+	}
+}
+
+func TestUnwrapNoDataKey(t *testing.T) {
+	c := serve(t, 200, `{}`)
+	if _, err := c.Unwrap(context.Background(), UnwrapRequest{KeyID: testKeyID, WrappedDataKey: []byte{1}}); err == nil {
+		t.Error("err = nil")
+	}
+}
+
+func TestGetKey(t *testing.T) {
+	c := serveExpecting(t, "GET", "/v1/keys/"+testKeyID, "",
+		`{"id":"`+testKeyID+`","primary_version":1,"created_at":"2026-12-21T12:36:59.123456Z"}`)
+
+	got, err := c.GetKey(context.Background(), testKeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Key{
+		ID:             testKeyID,
+		PrimaryVersion: 1,
+		CreatedAt:      time.Date(2026, 12, 21, 12, 36, 59, 123456000, time.UTC),
+	}
+	if *got != want {
+		t.Errorf("key = %+v, want %+v", *got, want)
+	}
+}
+
+func TestGetKeyMetrics(t *testing.T) {
+	c := serveExpecting(t, "GET", "/v1/keys/"+testKeyID+"/metrics", "",
+		`{"versions":[{"version":1,"wraps":120,"unwraps":340},{"version":2,"wraps":15,"unwraps":4}]}`)
+
+	got, err := c.GetKeyMetrics(context.Background(), testKeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []KeyVersionMetrics{{1, 120, 340}, {2, 15, 4}}
+	if !slices.Equal(got.Versions, want) {
+		t.Errorf("versions = %+v, want %+v", got.Versions, want)
+	}
+}
+
+// calls has every method that takes a key ID.
+var calls = map[string]func(c *Client, keyID string) error{
+	"Wrap": func(c *Client, keyID string) error {
+		_, err := c.Wrap(context.Background(), WrapRequest{KeyID: keyID, DataKey: []byte("key")})
+		return err
+	},
+	"Unwrap": func(c *Client, keyID string) error {
+		_, err := c.Unwrap(context.Background(), UnwrapRequest{KeyID: keyID, WrappedDataKey: []byte{1}})
+		return err
+	},
+	"GetKey": func(c *Client, keyID string) error {
+		_, err := c.GetKey(context.Background(), keyID)
+		return err
+	},
+	"GetKeyMetrics": func(c *Client, keyID string) error {
+		_, err := c.GetKeyMetrics(context.Background(), keyID)
+		return err
+	},
+}
+
+func TestEmptyKeyID(t *testing.T) {
+	c := New("test-key", WithURL("http://127.0.0.1:0"))
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			if err := call(c, ""); err == nil || err.Error() != "rypt: key ID is empty" {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestKeyNotFound(t *testing.T) {
+	c := serve(t, 404, `{"error":"not found"}`)
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			var apiErr *Error
+			if err := call(c, testKeyID); !errors.As(err, &apiErr) || apiErr.StatusCode != 404 {
+				t.Errorf("err = %v, want status 404", err)
+			}
+		})
 	}
 }
 

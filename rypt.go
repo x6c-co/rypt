@@ -86,13 +86,13 @@ type WrapResponse struct {
 
 // Wrap encrypts a data key with the key wr.KeyID.
 func (c *Client) Wrap(ctx context.Context, wr WrapRequest) (*WrapResponse, error) {
-	if wr.KeyID == "" {
-		return nil, errors.New("rypt: key ID is empty")
+	path, err := keyPath(wr.KeyID)
+	if err != nil {
+		return nil, err
 	}
 
 	var res WrapResponse
-	path := "/v1/keys/" + url.PathEscape(wr.KeyID) + "/wrap"
-	if err := c.do(ctx, http.MethodPost, path, wr, &res); err != nil {
+	if err := c.do(ctx, http.MethodPost, path+"/wrap", wr, &res); err != nil {
 		return nil, err
 	}
 
@@ -104,6 +104,95 @@ func (c *Client) Wrap(ctx context.Context, wr WrapRequest) (*WrapResponse, error
 	}
 
 	return &res, nil
+}
+
+type UnwrapRequest struct {
+	KeyID          string `json:"-"`
+	WrappedDataKey []byte `json:"wrapped_data_key"`
+}
+
+type UnwrapResponse struct {
+	DataKey []byte `json:"data_key"`
+}
+
+// Unwrap decrypts a wrapped data key that [Client.Wrap] made with the key
+// ur.KeyID.
+func (c *Client) Unwrap(ctx context.Context, ur UnwrapRequest) (*UnwrapResponse, error) {
+	path, err := keyPath(ur.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	if len(ur.WrappedDataKey) == 0 {
+		return nil, errors.New("rypt: wrapped data key is empty")
+	}
+
+	var res UnwrapResponse
+	if err := c.do(ctx, http.MethodPost, path+"/unwrap", ur, &res); err != nil {
+		return nil, err
+	}
+
+	if len(res.DataKey) == 0 {
+		return nil, errors.New("rypt: response has no data key")
+	}
+
+	return &res, nil
+}
+
+type Key struct {
+	ID string `json:"id"`
+	// PrimaryVersion is the key version that wraps data keys.
+	PrimaryVersion int32     `json:"primary_version"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// GetKey returns information about a key, never its key material.
+func (c *Client) GetKey(ctx context.Context, keyID string) (*Key, error) {
+	path, err := keyPath(keyID)
+	if err != nil {
+		return nil, err
+	}
+
+	var res Key
+	if err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
+		return nil, err
+	}
+
+	return &res, nil
+}
+
+type KeyMetrics struct {
+	// Versions has every version of the key, in order of version number.
+	Versions []KeyVersionMetrics `json:"versions"`
+}
+
+type KeyVersionMetrics struct {
+	Version int32 `json:"version"`
+	Wraps   int64 `json:"wraps"`
+	Unwraps int64 `json:"unwraps"`
+}
+
+// GetKeyMetrics returns how many times each version of a key has wrapped
+// and unwrapped a data key. A count can be slightly low.
+func (c *Client) GetKeyMetrics(ctx context.Context, keyID string) (*KeyMetrics, error) {
+	path, err := keyPath(keyID)
+	if err != nil {
+		return nil, err
+	}
+
+	var res KeyMetrics
+	if err := c.do(ctx, http.MethodGet, path+"/metrics", nil, &res); err != nil {
+		return nil, err
+	}
+
+	return &res, nil
+}
+
+func keyPath(keyID string) (string, error) {
+	if keyID == "" {
+		return "", errors.New("rypt: key ID is empty")
+	}
+
+	return "/v1/keys/" + url.PathEscape(keyID), nil
 }
 
 // do sends in as JSON, if it is not nil, and decodes the response into out.
