@@ -187,6 +187,30 @@ func (c *Client) GetKeyMetrics(ctx context.Context, keyID string) (*KeyMetrics, 
 	return &res, nil
 }
 
+type RotateKeyResponse struct {
+	// PrimaryVersion is the new key version.
+	PrimaryVersion int32 `json:"primary_version"`
+}
+
+// RotateKey adds a new version to a key, which later wraps use. Data keys
+// wrapped by earlier versions still unwrap.
+//
+// Every successful call adds a version. After an error such as a timeout, the
+// key may have been rotated; [Client.GetKey] returns its primary version.
+func (c *Client) RotateKey(ctx context.Context, keyID string) (*RotateKeyResponse, error) {
+	path, err := keyPath(keyID)
+	if err != nil {
+		return nil, err
+	}
+
+	var res RotateKeyResponse
+	if err := c.do(ctx, http.MethodPost, path+"/rotate", nil, &res); err != nil {
+		return nil, err
+	}
+
+	return &res, nil
+}
+
 func keyPath(keyID string) (string, error) {
 	if keyID == "" {
 		return "", errors.New("rypt: key ID is empty")
