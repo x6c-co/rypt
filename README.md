@@ -1,78 +1,92 @@
 # rypt
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/x6c-co/rypt.svg)](https://pkg.go.dev/github.com/x6c-co/rypt)
-[![CI](https://github.com/x6c-co/rypt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/x6c-co/rypt/actions/workflows/ci.yml)
+Encrypts files with keys held by [rypt.sh](https://rypt.sh). This repository
+has the `rypt` command and a Go client for the API.
 
-The Go client for [rypt](https://rypt.dev), encryption as a service in front
-of Google Cloud KMS. It covers the whole API: direct encryption, envelope
-encryption, the key lifecycle, usage, the audit log, and the console's API
-tokens, containers, firewalls and billing. It has no dependencies outside
-the standard library.
+Each file is encrypted on your machine with its own data key. rypt.sh
+generates the data key and wraps it, which means encrypting it with your
+rypt.sh key, and the wrapped data key is stored in the encrypted file. rypt.sh
+never receives the file's contents. It does handle the data key while it wraps
+and unwraps it, but does not store it.
+
+Decrypting needs the API and the key that encrypted the file. Without them,
+the file cannot be recovered.
+
+## Command
+
+Download a binary from the
+[releases](https://github.com/x6c-co/rypt/releases), or install with Go:
+
+```sh
+go install github.com/x6c-co/rypt/cmd/rypt@latest
+```
+
+```sh
+export RYPT_API_KEY=...
+export RYPT_KEY_ID=...    # the key to encrypt with
+
+rypt encrypt report.pdf                      # writes report.pdf.rypt
+rypt decrypt report.pdf.rypt                 # writes report.pdf
+rypt decrypt -o copy.pdf report.pdf.rypt
+tar -cz photos | rypt encrypt - > photos.tgz.rypt
+rypt decrypt - < photos.tgz.rypt | tar -xz
+```
+
+`rypt help` lists the flags. They go before the file.
+
+- The original file is kept. An existing output file is only replaced with
+  `-f`.
+- An output file appears only once it is complete, and only you can read it.
+- The exit code is 0 for success, 1 for a failure, and 2 for a usage error.
+
+When `rypt decrypt` writes to standard output, it writes each part of the file
+as soon as it has checked it. It finds out that a file was cut short only at
+the end, so do not use the output if the exit code is not 0. In a shell
+script, `set -o pipefail` makes a pipeline fail too.
+
+The file format is described in [cmd/rypt/format.go](cmd/rypt/format.go).
+
+### FIPS 140
+
+```sh
+GOFIPS140=certified go build ./cmd/rypt
+```
+
+Releases have this build too, as `rypt-fips-*`. It uses Go's
+[FIPS 140-3 cryptographic module](https://go.dev/doc/security/fips140). The
+tests also run with `GODEBUG=fips140=only`, which refuses any cryptography
+that is not approved. Files are the same with either build.
+
+## Go client
 
 ```sh
 go get github.com/x6c-co/rypt
 ```
 
-## Example
-
-Envelope encryption: rypt generates a data key and wraps it under your rypt
-key; you encrypt locally with the data key and store the wrapped form beside
-the data.
-
 ```go
-client, err := rypt.NewClient(os.Getenv("RYPT_TOKEN"))
+client := rypt.New(os.Getenv("RYPT_API_KEY"))
+
+// With no DataKey in the request, the server generates one.
+wrapped, err := client.Wrap(ctx, rypt.WrapRequest{KeyID: keyID})
 if err != nil {
-	log.Fatal(err)
+	return err
 }
+// Encrypt with wrapped.DataKey, and store wrapped.WrappedDataKey.
 
-dk, err := client.GenerateDataKey(ctx, keyID, nil)
+unwrapped, err := client.Unwrap(ctx, rypt.UnwrapRequest{
+	KeyID:          keyID,
+	WrappedDataKey: wrapped.WrappedDataKey,
+})
 if err != nil {
-	log.Fatal(err)
+	return err
 }
-// Encrypt with dk.Plaintext, for example with AES-256-GCM, store
-// dk.Wrapped with the ciphertext, and clear(dk.Plaintext).
-
-dek, err := client.Unwrap(ctx, keyID, dk.Wrapped, nil)
-// Decrypt with dek, then clear(dek).
+// Decrypt with unwrapped.DataKey.
 ```
 
-Small values can be encrypted by the service directly:
-
-```go
-ciphertext, err := client.Encrypt(ctx, keyID, []byte("078-05-1120"), aad)
-plaintext, err := client.Decrypt(ctx, keyID, ciphertext, aad)
-```
-
-Errors from the API carry its error code and request id:
-
-```go
-if rypt.IsCode(err, rypt.CodeKeyPendingDeletion) {
-	// restore the key with client.RestoreKey
-}
-```
-
-## Documentation
-
-- [Package documentation](https://pkg.go.dev/github.com/x6c-co/rypt): every
-  method, which credential it needs, and whether it is retried.
-- [examples/](examples): runnable programs for
-  [envelope encryption](examples/envelope/main.go),
-  [direct encryption](examples/direct/main.go) and a
-  [usage report](examples/usage/main.go).
-- [rypt.dev/docs](https://rypt.dev/docs/): the service, its tiers and its
-  API.
-
-## Versioning
-
-The module follows [semantic versioning](https://semver.org). Until v1.0.0,
-a minor version may change the API; see [CHANGELOG.md](CHANGELOG.md). It
-supports the Go version in [go.mod](go.mod) and later.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch workflow, the tests and
-how releases are made.
+`GetKey` and `GetKeyMetrics` return information about a key. An error response
+from the API is a `*rypt.Error`, with the status code. The API is described in
+[api.yaml](api.yaml).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE)
