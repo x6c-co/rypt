@@ -109,6 +109,9 @@ version to it, and `CheckAPIKey` checks the API key. An error response from the
 API is a `*rypt.Error`, with the status code. The API is described in
 [api.yaml](api.yaml).
 
+The client needs TLS 1.3 or later. It uses the proxy in `HTTPS_PROXY`, if that
+is set.
+
 ## License
 
 [MIT](LICENSE)

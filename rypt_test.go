@@ -3,11 +3,15 @@ package rypt
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -318,6 +322,47 @@ func TestKeyNotFound(t *testing.T) {
 			var apiErr *Error
 			if err := call(c, testKeyID); !errors.As(err, &apiErr) || apiErr.StatusCode != 404 {
 				t.Errorf("err = %v, want status 404", err)
+			}
+		})
+	}
+}
+
+func TestMinTLSVersion(t *testing.T) {
+	tests := []struct {
+		name    string
+		version uint16
+		wantErr bool
+	}{
+		{"TLS 1.2", tls.VersionTLS12, true},
+		{"TLS 1.3", tls.VersionTLS13, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.ProtoMajor != 2 {
+					t.Errorf("protocol = %s, want HTTP/2", r.Proto)
+				}
+				io.WriteString(w, `{"message":"Hello, World!"}`)
+			}))
+			srv.EnableHTTP2 = true
+			srv.TLS = &tls.Config{MaxVersion: tt.version}
+			srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+			srv.StartTLS()
+			defer srv.Close()
+
+			c := New("test-key", WithURL(srv.URL))
+			// Trust the server, so that only the version can fail.
+			roots := x509.NewCertPool()
+			roots.AddCert(srv.Certificate())
+			c.http.Transport.(*http.Transport).TLSClientConfig.RootCAs = roots
+
+			err := c.CheckAPIKey(context.Background())
+			if tt.wantErr && (err == nil || !strings.Contains(err.Error(), "protocol version")) {
+				t.Errorf("err = %v, want a protocol version error", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Error(err)
 			}
 		})
 	}
