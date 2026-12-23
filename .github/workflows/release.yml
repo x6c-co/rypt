@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 # Only the last job can publish and sign, and it runs no tool that is not
-# GitHub's. It checks the binaries against the checksums from the build job, in
-# case something changed them in between.
+# GitHub's. It checks the binaries against the checksums from the job that built
+# them, or signed them for macOS, in case something changed them in between.
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -51,18 +51,107 @@ jobs:
         run: |
           {
             echo 'checksums<<EOF'
-            sha256sum rypt*
+            sha256sum rypt* | grep -v -- -darwin-
             echo EOF
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binaries
-          path: dist/
+          path: |
+            dist/
+            !dist/*-darwin-*
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-unsigned
+          path: dist/*-darwin-*
           if-no-files-found: error
           retention-days: 1
 
-  sbom:
+  # Only this job gets the signing secrets. See docs/releasing.md.
+  sign:
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions: {}
+    outputs:
+      checksums: ${{ steps.checksums.outputs.checksums }}
+    env:
+      QUILL_VERSION: 0.7.1
+      QUILL_SHA256: e58c6f86378a22507c1123e24412afd4ee2d3bb32ebd94d6059827dc0c1b3fbf
+    steps:
+      - name: Install quill
+        run: |
+          curl -fsSL --retry 3 -o quill.tar.gz \
+            "https://github.com/anchore/quill/releases/download/v${QUILL_VERSION}/quill_${QUILL_VERSION}_linux_amd64.tar.gz"
+          echo "$QUILL_SHA256  quill.tar.gz" | sha256sum --check --strict
+          tar -xzf quill.tar.gz quill
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-unsigned
+          path: binaries
+      # quill signs macOS binaries on Linux, and has Apple notarize them. It
+      # fails if Apple rejects one or does not answer in 15 minutes.
+      - name: Sign and notarize the macOS binaries
+        env:
+          QUILL_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          QUILL_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          QUILL_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          QUILL_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          QUILL_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          # A missing secret arrives as an empty string, and quill would then
+          # make a signature without a certificate.
+          for name in QUILL_SIGN_P12 QUILL_SIGN_PASSWORD QUILL_NOTARY_KEY QUILL_NOTARY_KEY_ID QUILL_NOTARY_ISSUER; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The secret for $name is not set. See docs/releasing.md."
+              exit 1
+            fi
+          done
+          for f in binaries/*; do
+            ./quill sign-and-notarize --identity rypt "$f"
+          done
+      - name: Record the signed checksums
+        id: checksums
+        working-directory: binaries
+        run: |
+          {
+            echo 'checksums<<EOF'
+            sha256sum rypt*
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signed
+          path: binaries/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Asks macOS itself about the signatures, and runs the binaries.
+  check-macos:
+    needs: sign
+    runs-on: macos-latest
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: binaries
+      - name: Check the signatures and run the binaries
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd binaries
+          for f in rypt*; do
+            codesign --verify --strict --verbose=2 --check-notarization -R=notarized "$f"
+          done
+          chmod +x rypt*
+          test "$(./rypt-darwin-arm64 version)" = "rypt $TAG"
+          test "$(GODEBUG=fips140=only ./rypt-fips-darwin-arm64 version)" = "rypt $TAG"
+
+  sbom:
+    needs: [build, sign]
     runs-on: ubuntu-latest
     permissions: {}
     env:
@@ -78,6 +167,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: binaries
+          path: binaries
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
           path: binaries
       # Syft reads the Go version and the modules that Go recorded in each
       # binary, so the SBOM lists what was compiled in.
@@ -97,7 +190,7 @@ jobs:
           retention-days: 1
 
   release:
-    needs: [build, sbom]
+    needs: [build, sign, check-macos, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write # to publish the release
@@ -110,14 +203,21 @@ jobs:
           path: binaries
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: macos-signed
+          path: binaries
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: sboms
           path: sboms
-      # Only files named in the build job's checksums go into the release.
+      # Only files named in the checksums go into the release. The sign job's
+      # count only for the macOS binaries.
       - name: Check the binaries and collect the files
         env:
           CHECKSUMS: ${{ needs.build.outputs.checksums }}
+          SIGNED_CHECKSUMS: ${{ needs.sign.outputs.checksums }}
         run: |
           echo "$CHECKSUMS" > checksums
+          echo "$SIGNED_CHECKSUMS" | grep -- -darwin- >> checksums
           (cd binaries && sha256sum --check --strict ../checksums)
           mkdir dist
           while read -r _ name; do
