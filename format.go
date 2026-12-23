@@ -1,4 +1,4 @@
-package main
+package rypt
 
 import (
 	"bufio"
@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"io"
 	"uuid"
-
-	"github.com/x6c-co/rypt"
 )
 
 // An encrypted file is a header, then the contents in chunks.
@@ -45,10 +43,17 @@ const (
 
 var errDamaged = errors.New("the file is damaged, incomplete, or was changed")
 
-// encryptFile encrypts r to w with a new data key.
-func encryptFile(ctx context.Context, client *rypt.Client, keyID uuid.UUID, w io.Writer, r io.Reader) error {
+// Encrypt encrypts src to dst with a new data key, which it wraps with the key
+// keyID. The API never receives the contents of src. If Encrypt returns an
+// error, what it wrote to dst is incomplete.
+func (c *Client) Encrypt(ctx context.Context, keyID string, dst io.Writer, src io.Reader) error {
+	id, err := uuid.Parse(keyID)
+	if err != nil {
+		return fmt.Errorf("rypt: key ID %q is not a UUID", keyID)
+	}
+
 	// With no data key in the request, the server generates one.
-	res, err := client.Wrap(ctx, rypt.WrapRequest{KeyID: keyID.String()})
+	res, err := c.Wrap(ctx, WrapRequest{KeyID: id.String()})
 	if err != nil {
 		return fmt.Errorf("get a data key: %w", err)
 	}
@@ -60,7 +65,7 @@ func encryptFile(ctx context.Context, client *rypt.Client, keyID uuid.UUID, w io
 
 	header := []byte(magic)
 	header = append(header, version)
-	header = append(header, keyID[:]...)
+	header = append(header, id[:]...)
 	header = binary.BigEndian.AppendUint16(header, uint16(len(res.WrappedDataKey)))
 	header = append(header, res.WrappedDataKey...)
 
@@ -68,25 +73,29 @@ func encryptFile(ctx context.Context, client *rypt.Client, keyID uuid.UUID, w io
 	if err != nil {
 		return err
 	}
-	if _, err := w.Write(header); err != nil {
+	if _, err := dst.Write(header); err != nil {
 		return err
 	}
 
-	return eachChunk(ctx, r, chunkSize, header, func(chunk, aad []byte) error {
-		_, err := w.Write(aead.Seal(chunk[:0], nil, chunk, aad))
+	return eachChunk(ctx, src, chunkSize, header, func(chunk, aad []byte) error {
+		_, err := dst.Write(aead.Seal(chunk[:0], nil, chunk, aad))
 		return err
 	})
 }
 
-// decryptFile decrypts r to w. If it returns an error, what it wrote to w is
-// incomplete and must not be used.
-func decryptFile(ctx context.Context, client *rypt.Client, w io.Writer, r io.Reader) error {
-	header, keyID, wrapped, err := readHeader(r)
+// Decrypt decrypts src, which [Client.Encrypt] or the rypt command encrypted,
+// to dst. The key ID is in src.
+//
+// Decrypt writes each chunk as soon as it has checked it, so it can write part
+// of the contents and then fail. If it returns an error, what it wrote to dst
+// is incomplete and must not be used.
+func (c *Client) Decrypt(ctx context.Context, dst io.Writer, src io.Reader) error {
+	header, keyID, wrapped, err := readHeader(src)
 	if err != nil {
 		return err
 	}
 
-	res, err := client.Unwrap(ctx, rypt.UnwrapRequest{KeyID: keyID.String(), WrappedDataKey: wrapped})
+	res, err := c.Unwrap(ctx, UnwrapRequest{KeyID: keyID.String(), WrappedDataKey: wrapped})
 	if err != nil {
 		return fmt.Errorf("unwrap the data key with key %s: %w", keyID, err)
 	}
@@ -97,12 +106,12 @@ func decryptFile(ctx context.Context, client *rypt.Client, w io.Writer, r io.Rea
 		return err
 	}
 
-	return eachChunk(ctx, r, chunkSize+chunkOverhead, header, func(chunk, aad []byte) error {
+	return eachChunk(ctx, src, chunkSize+chunkOverhead, header, func(chunk, aad []byte) error {
 		plaintext, err := aead.Open(chunk[:0], nil, chunk, aad)
 		if err != nil {
 			return errDamaged
 		}
-		_, err = w.Write(plaintext)
+		_, err = dst.Write(plaintext)
 		return err
 	})
 }

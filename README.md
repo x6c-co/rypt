@@ -52,7 +52,7 @@ as soon as it has checked it. It finds out that a file was cut short only at
 the end, so do not use the output if the exit code is not 0. In a shell
 script, `set -o pipefail` makes a pipeline fail too.
 
-The file format is described in [cmd/rypt/format.go](cmd/rypt/format.go).
+The file format is described in [format.go](format.go).
 
 ### Verifying a release
 
@@ -90,6 +90,26 @@ go get github.com/x6c-co/rypt
 ```go
 client := rypt.New(os.Getenv("RYPT_API_KEY"))
 
+// Encrypt and Decrypt write to an io.Writer and read from an io.Reader.
+var encrypted bytes.Buffer
+if err := client.Encrypt(ctx, keyID, &encrypted, src); err != nil {
+	return err
+}
+
+// The key ID is in the encrypted data.
+if err := client.Decrypt(ctx, dst, &encrypted); err != nil {
+	return err // do not use what was written to dst
+}
+```
+
+The format is the same as the command's, so each can decrypt what the other
+encrypted. `Decrypt` writes each part of the data as soon as it has checked it,
+so if it returns an error, the output is incomplete and must not be used.
+
+For other uses, `Wrap` and `Unwrap` give you a data key to encrypt with
+yourself:
+
+```go
 // With no DataKey in the request, the server generates one.
 wrapped, err := client.Wrap(ctx, rypt.WrapRequest{KeyID: keyID})
 if err != nil {
@@ -106,6 +126,35 @@ if err != nil {
 }
 // Decrypt with unwrapped.DataKey.
 ```
+
+For example, many small values, such as database fields, can share a data key.
+Store the wrapped data key and the key ID, unwrap the data key once when your
+program starts, and then encrypt and decrypt without calling the API:
+
+```go
+block, err := aes.NewCipher(unwrapped.DataKey)
+if err != nil {
+	return err
+}
+aead, err := cipher.NewGCMWithRandomNonce(block)
+if err != nil {
+	return err
+}
+
+// The additional data ties the value to its place, so that it does not
+// decrypt if it is copied to another row or column.
+aad := []byte("users.phone:" + userID)
+encrypted := aead.Seal(nil, nil, []byte(phone), aad)
+
+decrypted, err := aead.Open(nil, nil, encrypted, aad)
+if err != nil {
+	return err
+}
+```
+
+Store an ID for the data key with each value, so that you can change to a new
+data key later. `RotateKey` does not change data keys. Do not encrypt more than
+2^32 values with one data key, counting updates.
 
 `GetKey` and `GetKeyMetrics` return information about a key, `RotateKey` adds a
 version to it, and `CheckAPIKey` checks the API key. An error response from the

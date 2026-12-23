@@ -21,6 +21,11 @@ const (
 	testKeyID  = "b304a5c5-e2f4-4073-bb10-2bbd8ddb0714"
 	otherKeyID = "00000000-0000-4000-8000-000000000000" // not in the fake API
 
+	// From the file format, which the rypt package does not export.
+	chunkSize     = 64 * 1024
+	chunkOverhead = 12 + 16 // nonce and tag
+	dataKeySize   = 32
+
 	// The fake API's wrapped data keys are the data key after a prefix.
 	wrappedPrefix = "wrapped:"
 	headerSize    = 4 + 1 + 16 + 2 + len(wrappedPrefix) + dataKeySize
