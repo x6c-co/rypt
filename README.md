@@ -67,6 +67,9 @@ gh attestation verify rypt-linux-amd64 -R x6c-co/rypt
 an SBOM in CycloneDX format, such as `rypt-linux-amd64.cdx.json`, which lists
 the Go version and the modules in it.
 
+In releases after v0.6.0, the macOS binaries are signed with a Developer ID
+certificate and notarized by Apple.
+
 ### FIPS 140
 
 ```sh
