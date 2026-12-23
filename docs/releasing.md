@@ -14,8 +14,7 @@ pre-release. If any step fails, nothing is published.
 ## macOS signing
 
 The macOS binaries are signed with a Developer ID Application certificate and
-notarized by Apple. This needs five repository secrets, the same ones as
-x6c-co/rypt-cli:
+notarized by Apple. This needs five repository secrets:
 
 | Secret | Contents |
 | --- | --- |
@@ -25,7 +24,27 @@ x6c-co/rypt-cli:
 | `MACOS_NOTARY_KEY_ID` | The ID of that key |
 | `MACOS_NOTARY_ISSUER_ID` | The issuer ID shown above the list of API keys |
 
-Run these on the machine that has the files. `gh` asks for the values that are
+The `.p12` file must also have Apple's Developer ID intermediate certificate
+and the Apple Root CA. Without the root, quill writes a designated requirement
+that no binary satisfies
+([anchore/quill#945](https://github.com/anchore/quill/issues/945)), and the
+`check-macos` job fails. This lists what is in the file, which should be three
+certificates:
+
+```sh
+openssl pkcs12 -in Certificates.p12 -nokeys | grep ^subject
+```
+
+Apple has both certificates at <https://www.apple.com/certificateauthority/>.
+To make the file again with them, from the private key and PEM certificates:
+
+```sh
+cat DeveloperIDG2CA.pem AppleRootCA.pem > chain.pem
+openssl pkcs12 -export -inkey key.pem -in developerID_application.pem \
+  -certfile chain.pem -out Certificates.p12
+```
+
+Then set the secrets, on the machine that has the files. `gh` asks for the values that are
 not piped in.
 
 ```sh
@@ -43,3 +62,7 @@ check a downloaded binary yourself:
 codesign --verify --strict --verbose=2 --check-notarization -R=notarized rypt-darwin-arm64
 codesign -d --verbose=2 rypt-darwin-arm64    # Authority=Developer ID Application: ...
 ```
+
+If notarization fails with `REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED`, the
+Account Holder has to accept Apple's current license agreement at
+<https://developer.apple.com/account>. It can take some minutes to count.
