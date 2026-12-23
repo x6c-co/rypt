@@ -54,6 +54,19 @@ script, `set -o pipefail` makes a pipeline fail too.
 
 The file format is described in [cmd/rypt/format.go](cmd/rypt/format.go).
 
+### Verifying a release
+
+Each binary has a signed record that this repository's release workflow built
+it, which the [GitHub CLI](https://cli.github.com) checks:
+
+```sh
+gh attestation verify rypt-linux-amd64 -R x6c-co/rypt
+```
+
+`SHA256SUMS` has the checksums. In releases after v0.5.0, each binary also has
+an SBOM in CycloneDX format, such as `rypt-linux-amd64.cdx.json`, which lists
+the Go version and the modules in it.
+
 ### FIPS 140
 
 ```sh
