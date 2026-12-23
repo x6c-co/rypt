@@ -44,6 +44,22 @@ jobs:
             go version -m "$f" | grep 'DefaultGODEBUG=.*fips140=on' > /dev/null
           done
 
+      - uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          syft-version: v1.54.1
+      # Syft reads the Go version and the modules that Go recorded in each
+      # binary, so the SBOM lists what was compiled in.
+      - name: Make an SBOM for each binary
+        working-directory: dist
+        run: |
+          for f in rypt*; do
+            syft scan "file:$f" --quiet --output "cyclonedx-json=$f.cdx.json"
+            grep '"name": *"stdlib"' "$f.cdx.json" > /dev/null
+          done
+      - name: Write the checksums
+        working-directory: dist
+        run: sha256sum rypt* > SHA256SUMS
+
       # Records that this workflow built the files from the tagged commit.
       # "gh attestation verify" checks it.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
