@@ -35,6 +35,11 @@ rypt decrypt - < photos.tgz.rypt | tar -xz
 `rypt rotate` adds a new version to the key, which encrypts files from then on.
 Files that were encrypted before still decrypt, and are not changed.
 
+`rypt check` checks the API key and, if there is a key ID, that the API key can
+use that key. `rypt metrics` shows how many times each version of the key has
+wrapped and unwrapped a data key, which is once for each file encrypted or
+decrypted. A count can be slightly low.
+
 `rypt help` lists the flags. They go before the file.
 
 - The original file is kept. An existing output file is only replaced with
@@ -86,9 +91,9 @@ if err != nil {
 // Decrypt with unwrapped.DataKey.
 ```
 
-`GetKey` and `GetKeyMetrics` return information about a key, and `RotateKey`
-adds a version to it. An error response
-from the API is a `*rypt.Error`, with the status code. The API is described in
+`GetKey` and `GetKeyMetrics` return information about a key, `RotateKey` adds a
+version to it, and `CheckAPIKey` checks the API key. An error response from the
+API is a `*rypt.Error`, with the status code. The API is described in
 [api.yaml](api.yaml).
 
 ## License
