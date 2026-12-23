@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 	"uuid"
 
 	"github.com/x6c-co/rypt"
@@ -23,23 +24,29 @@ Usage:
   rypt encrypt [-k KEY_ID] [-o OUTPUT] [-f] FILE
   rypt decrypt [-o OUTPUT] [-f] FILE
   rypt rotate [-k KEY_ID]
+  rypt check [-k KEY_ID]
+  rypt metrics [-k KEY_ID]
   rypt version
 
 rotate adds a new version to a key, for encrypting from then on. Files that
 were encrypted before still decrypt, and are not changed.
 
+check checks the API key and, if there is a key ID, that the API key can use
+that key. metrics shows how many times each version of a key has wrapped and
+unwrapped a data key: once for each file encrypted or decrypted.
+
 FILE can be - for standard input, and OUTPUT can be - for standard output.
 If decrypt to standard output fails, do not use what it wrote.
 
 Flags:
-  -k  ID of the key to encrypt with or rotate (default: $RYPT_KEY_ID)
+  -k  ID of the key to use (default: $RYPT_KEY_ID)
   -o  output file (default: FILE.rypt to encrypt, FILE without .rypt to decrypt,
       - if FILE is -)
   -f  replace the output file if it exists
 
 Environment:
   RYPT_API_KEY  API key (required)
-  RYPT_KEY_ID   ID of the key to encrypt with or rotate
+  RYPT_KEY_ID   ID of the key to use, except to decrypt
   RYPT_API_URL  API base URL (default: https://api.rypt.sh)
 `
 
@@ -73,6 +80,10 @@ func run(ctx context.Context, args []string, std stdio, stderr io.Writer) int {
 			msg, err = decrypt(ctx, args[1:], std)
 		case "rotate":
 			msg, err = rotate(ctx, args[1:])
+		case "check":
+			msg, err = check(ctx, args[1:])
+		case "metrics":
+			msg, err = metrics(ctx, args[1:])
 		case "version", "-version", "--version":
 			fmt.Fprintln(std.out, "rypt", buildVersion())
 			return 0
@@ -173,16 +184,11 @@ func decrypt(ctx context.Context, args []string, std stdio) (string, error) {
 
 // rotate rotates a key and returns the message to print.
 func rotate(ctx context.Context, args []string) (string, error) {
-	fs := flag.NewFlagSet("rotate", flag.ContinueOnError)
-	key := fs.String("k", os.Getenv("RYPT_KEY_ID"), "")
-	if err := parse(fs, args); err != nil {
+	key, err := parseKeyFlag("rotate", args)
+	if err != nil {
 		return "", err
 	}
-	// Such as a key ID without -k, which must not rotate the default key.
-	if fs.NArg() > 0 {
-		return "", usageError(fmt.Sprintf("unexpected argument %q: use -k to give a key ID", fs.Arg(0)))
-	}
-	keyID, err := parseKeyID(*key)
+	keyID, err := parseKeyID(key)
 	if err != nil {
 		return "", err
 	}
@@ -198,6 +204,72 @@ func rotate(ctx context.Context, args []string) (string, error) {
 	}
 
 	return fmt.Sprintf("rotated key %s to version %d", keyID, res.PrimaryVersion), nil
+}
+
+// check checks the API key, and the key if there is one, and returns the
+// message to print.
+func check(ctx context.Context, args []string) (string, error) {
+	key, err := parseKeyFlag("check", args)
+	if err != nil {
+		return "", err
+	}
+	var keyID uuid.UUID
+	if key != "" {
+		if keyID, err = parseKeyID(key); err != nil {
+			return "", err
+		}
+	}
+
+	client, err := newClient()
+	if err != nil {
+		return "", err
+	}
+
+	if err := client.CheckAPIKey(ctx); err != nil {
+		return "", fmt.Errorf("check API key: %w", err)
+	}
+	msg := "the API key is valid"
+	if key == "" {
+		return msg, nil
+	}
+
+	res, err := client.GetKey(ctx, keyID.String())
+	if err != nil {
+		return "", fmt.Errorf("%s, but check key %s: %w", msg, keyID, err)
+	}
+
+	return fmt.Sprintf("%s\nkey %s is at version %d, created %s",
+		msg, keyID, res.PrimaryVersion, res.CreatedAt.Format(time.DateOnly)), nil
+}
+
+// metrics returns a table of how often each version of a key was used.
+func metrics(ctx context.Context, args []string) (string, error) {
+	key, err := parseKeyFlag("metrics", args)
+	if err != nil {
+		return "", err
+	}
+	keyID, err := parseKeyID(key)
+	if err != nil {
+		return "", err
+	}
+
+	client, err := newClient()
+	if err != nil {
+		return "", err
+	}
+
+	res, err := client.GetKeyMetrics(ctx, keyID.String())
+	if err != nil {
+		return "", fmt.Errorf("get metrics of key %s: %w", keyID, err)
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%7s  %10s  %10s", "VERSION", "WRAPS", "UNWRAPS")
+	for _, v := range res.Versions {
+		fmt.Fprintf(&b, "\n%7d  %10d  %10d", v.Version, v.Wraps, v.Unwraps)
+	}
+
+	return b.String(), nil
 }
 
 // wrote returns the message for a written file. There is none for standard
@@ -231,6 +303,22 @@ func parse(fs *flag.FlagSet, args []string) error {
 	}
 
 	return err
+}
+
+// parseKeyFlag parses the flags of a command that takes only a key ID, and
+// returns the key ID, which can be empty.
+func parseKeyFlag(name string, args []string) (string, error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	key := fs.String("k", os.Getenv("RYPT_KEY_ID"), "")
+	if err := parse(fs, args); err != nil {
+		return "", err
+	}
+	// Such as a key ID without -k, which must not rotate the default key.
+	if fs.NArg() > 0 {
+		return "", usageError(fmt.Sprintf("unexpected argument %q: use -k to give a key ID", fs.Arg(0)))
+	}
+
+	return *key, nil
 }
 
 // parseFile parses a command's flags and returns its one argument, the input

@@ -39,6 +39,29 @@ func TestNewDefaultURL(t *testing.T) {
 	}
 }
 
+func TestCheckAPIKey(t *testing.T) {
+	c := serveExpecting(t, "GET", "/", "", `{"message":"Hello, World!"}`)
+	if err := c.CheckAPIKey(context.Background()); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckAPIKeyUnauthorized(t *testing.T) {
+	c := serve(t, 401, `{"error":"unauthorized"}`)
+	var apiErr *Error
+	if err := c.CheckAPIKey(context.Background()); !errors.As(err, &apiErr) || apiErr.StatusCode != 401 {
+		t.Errorf("err = %v, want status 401", err)
+	}
+}
+
+func TestCheckAPIKeyBadResponse(t *testing.T) {
+	for _, body := range []string{`<html>hello</html>`, `{}`} {
+		if err := serve(t, 200, body).CheckAPIKey(context.Background()); err == nil {
+			t.Errorf("%s: err = nil", body)
+		}
+	}
+}
+
 func TestWrap(t *testing.T) {
 	dataKey := bytes.Repeat([]byte("*"), 32)
 

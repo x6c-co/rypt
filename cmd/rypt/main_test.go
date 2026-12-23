@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	testKeyID = "b304a5c5-e2f4-4073-bb10-2bbd8ddb0714"
+	testKeyID  = "b304a5c5-e2f4-4073-bb10-2bbd8ddb0714"
+	otherKeyID = "00000000-0000-4000-8000-000000000000" // not in the fake API
 
 	// The fake API's wrapped data keys are the data key after a prefix.
 	wrappedPrefix = "wrapped:"
@@ -54,6 +55,12 @@ func fakeAPI(t *testing.T) *atomic.Int32 {
 		}
 
 		switch r.URL.Path {
+		case "/":
+			io.WriteString(w, `{"message":"Hello, World!"}`)
+		case "/v1/keys/" + testKeyID:
+			io.WriteString(w, `{"id":"`+testKeyID+`","primary_version":2,"created_at":"2026-12-21T12:36:59.123456Z"}`)
+		case "/v1/keys/" + testKeyID + "/metrics":
+			io.WriteString(w, `{"versions":[{"version":1,"wraps":120,"unwraps":340},{"version":2,"wraps":15,"unwraps":0}]}`)
 		case "/v1/keys/" + testKeyID + "/wrap":
 			if len(req.DataKey) != 0 {
 				t.Error("the command sent a data key")
@@ -373,12 +380,47 @@ func TestRotate(t *testing.T) {
 	if out := runRypt(t, 0, "rotate"); out != want {
 		t.Errorf("output = %q, want %q", out, want)
 	}
-	other := "00000000-0000-4000-8000-000000000000"
-	if out := runRypt(t, 1, "rotate", "-k", other); !strings.Contains(out, other+": rypt: status 404") {
+	if out := runRypt(t, 1, "rotate", "-k", otherKeyID); !strings.Contains(out, otherKeyID+": rypt: status 404") {
 		t.Errorf("output = %q", out)
 	}
 	if n := calls.Load(); n != 2 {
 		t.Errorf("%d API calls, want 2", n)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	fakeAPI(t)
+
+	want := "the API key is valid\nkey " + testKeyID + " is at version 2, created 2026-12-21\n"
+	if out := runRypt(t, 0, "check"); out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+	if out := runRypt(t, 1, "check", "-k", otherKeyID); !strings.Contains(out, otherKeyID+": rypt: status 404") {
+		t.Errorf("output = %q", out)
+	}
+
+	t.Setenv("RYPT_KEY_ID", "")
+	if out := runRypt(t, 0, "check"); out != "the API key is valid\n" {
+		t.Errorf("output without a key ID = %q", out)
+	}
+	t.Setenv("RYPT_API_KEY", "wrong")
+	if out := runRypt(t, 1, "check"); !strings.Contains(out, "check API key: rypt: status 401") {
+		t.Errorf("output = %q", out)
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	fakeAPI(t)
+
+	want := "" +
+		"VERSION       WRAPS     UNWRAPS\n" +
+		"      1         120         340\n" +
+		"      2          15           0\n"
+	if out := runRypt(t, 0, "metrics"); out != want {
+		t.Errorf("output:\n%swant:\n%s", out, want)
+	}
+	if out := runRypt(t, 1, "metrics", "-k", otherKeyID); !strings.Contains(out, otherKeyID+": rypt: status 404") {
+		t.Errorf("output = %q", out)
 	}
 }
 
@@ -418,6 +460,10 @@ func TestUsage(t *testing.T) {
 		{"rotate", "-k", "nope"},
 		{"rotate", "-k", ""},
 		{"rotate", testKeyID},
+		{"check", "-k", "nope"},
+		{"check", testKeyID},
+		{"metrics", "-k", ""},
+		{"metrics", testKeyID},
 		{"decrypt", filepath.Dir(path) + "/.rypt"},
 	} {
 		runRypt(t, 2, args...)
