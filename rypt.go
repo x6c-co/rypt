@@ -4,6 +4,7 @@ package rypt
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,13 +37,20 @@ func WithURL(url string) Option {
 	}
 }
 
-// New returns a client that authenticates with apiKey.
+// New returns a client that authenticates with apiKey. It needs TLS 1.3 or
+// later for an https URL.
 func New(apiKey string, opts ...Option) *Client {
 	c := &Client{
 		apiKey: apiKey,
 		url:    defaultBaseURL,
 		http: &http.Client{
 			Timeout: defaultTimeout,
+			Transport: &http.Transport{
+				Proxy:             http.ProxyFromEnvironment,
+				TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS13},
+				ForceAttemptHTTP2: true, // off by default with a TLSClientConfig
+				IdleConnTimeout:   90 * time.Second,
+			},
 			// A redirect could send the data key to another host.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
