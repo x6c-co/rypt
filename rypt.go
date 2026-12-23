@@ -71,6 +71,23 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("rypt: status %d: %s", e.StatusCode, e.Message)
 }
 
+// CheckAPIKey returns nil if the API accepts the client's API key.
+func (c *Client) CheckAPIKey(ctx context.Context) error {
+	var res struct {
+		Message string `json:"message"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/", nil, &res); err != nil {
+		return err
+	}
+
+	// Something other than the API may have answered.
+	if res.Message == "" {
+		return errors.New("rypt: response has no message")
+	}
+
+	return nil
+}
+
 type WrapRequest struct {
 	KeyID string `json:"-"`
 	// DataKey is the data key to wrap. If it is empty, the server
