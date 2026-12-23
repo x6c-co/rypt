@@ -1,4 +1,5 @@
-// Package rypt is a client for the rypt.sh API, which wraps data keys.
+// Package rypt encrypts files with keys held by rypt.sh, and is a client for
+// its API, which wraps data keys.
 package rypt
 
 import (

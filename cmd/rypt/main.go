@@ -143,7 +143,7 @@ func encrypt(ctx context.Context, args []string, std stdio) (string, error) {
 	}
 
 	err = convert(ctx, std, in, *out, *force, func(w io.Writer, r io.Reader) error {
-		return encryptFile(ctx, client, keyID, w, r)
+		return client.Encrypt(ctx, keyID.String(), w, r)
 	})
 
 	return wrote(*out), err
@@ -176,7 +176,7 @@ func decrypt(ctx context.Context, args []string, std stdio) (string, error) {
 	}
 
 	err = convert(ctx, std, in, *out, *force, func(w io.Writer, r io.Reader) error {
-		return decryptFile(ctx, client, w, r)
+		return client.Decrypt(ctx, w, r)
 	})
 
 	return wrote(*out), err
