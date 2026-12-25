@@ -26,6 +26,7 @@ Usage:
   rypt rotate [-k KEY_ID]
   rypt check [-k KEY_ID]
   rypt metrics [-k KEY_ID]
+  rypt audit-log [-k KEY_ID]
   rypt version
 
 rotate adds a new version to a key, for encrypting from then on. Files that
@@ -33,7 +34,8 @@ were encrypted before still decrypt, and are not changed.
 
 check checks the API key and, if there is a key ID, that the API key can use
 that key. metrics shows how many times each version of a key has wrapped and
-unwrapped a data key: once for each file encrypted or decrypted.
+unwrapped a data key: once for each file encrypted or decrypted. audit-log
+shows the latest 100 of those wraps and unwraps, newest first.
 
 FILE can be - for standard input, and OUTPUT can be - for standard output.
 If decrypt to standard output fails, do not use what it wrote.
@@ -84,6 +86,8 @@ func run(ctx context.Context, args []string, std stdio, stderr io.Writer) int {
 			msg, err = check(ctx, args[1:])
 		case "metrics":
 			msg, err = metrics(ctx, args[1:])
+		case "audit-log":
+			msg, err = auditLog(ctx, args[1:])
 		case "version", "-version", "--version":
 			fmt.Fprintln(std.out, "rypt", buildVersion())
 			return 0
@@ -267,6 +271,41 @@ func metrics(ctx context.Context, args []string) (string, error) {
 	fmt.Fprintf(&b, "%7s  %10s  %10s", "VERSION", "WRAPS", "UNWRAPS")
 	for _, v := range res.Versions {
 		fmt.Fprintf(&b, "\n%7d  %10d  %10d", v.Version, v.Wraps, v.Unwraps)
+	}
+
+	return b.String(), nil
+}
+
+// auditLog returns a table of the latest uses of a key.
+func auditLog(ctx context.Context, args []string) (string, error) {
+	key, err := parseKeyFlag("audit-log", args)
+	if err != nil {
+		return "", err
+	}
+	keyID, err := parseKeyID(key)
+	if err != nil {
+		return "", err
+	}
+
+	client, err := newClient()
+	if err != nil {
+		return "", err
+	}
+
+	res, err := client.GetKeyAuditLog(ctx, keyID.String())
+	if err != nil {
+		return "", fmt.Errorf("get audit log of key %s: %w", keyID, err)
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%-20s  %-9s  %7s  %s", "TIME", "OPERATION", "VERSION", "REQUEST ID")
+	for _, e := range res.Entries {
+		requestID := e.RequestID
+		if requestID == "" {
+			requestID = "-"
+		}
+		fmt.Fprintf(&b, "\n%-20s  %-9s  %7d  %s",
+			e.CreatedAt.UTC().Format(time.RFC3339), e.Operation, e.Version, requestID)
 	}
 
 	return b.String(), nil
