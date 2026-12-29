@@ -66,6 +66,10 @@ func fakeAPI(t *testing.T) *atomic.Int32 {
 			io.WriteString(w, `{"id":"`+testKeyID+`","primary_version":2,"created_at":"2026-12-21T12:36:59.123456Z"}`)
 		case "/v1/keys/" + testKeyID + "/metrics":
 			io.WriteString(w, `{"versions":[{"version":1,"wraps":120,"unwraps":340},{"version":2,"wraps":15,"unwraps":0}]}`)
+		case "/v1/keys/" + testKeyID + "/audit-log":
+			io.WriteString(w, `{"entries":[
+				{"operation":"unwrap","version":2,"created_at":"2026-12-21T12:40:10.654321Z","request_id":"5f0c6a1e-8d0b-4c0e-9a55-3f1d2f7f6b21"},
+				{"operation":"wrap","version":1,"created_at":"2026-12-21T12:36:59.123456Z","request_id":null}]}`)
 		case "/v1/keys/" + testKeyID + "/wrap":
 			if len(req.DataKey) != 0 {
 				t.Error("the command sent a data key")
@@ -429,6 +433,21 @@ func TestMetrics(t *testing.T) {
 	}
 }
 
+func TestAuditLog(t *testing.T) {
+	fakeAPI(t)
+
+	want := "" +
+		"TIME                  OPERATION  VERSION  REQUEST ID\n" +
+		"2026-12-21T12:40:10Z  unwrap           2  5f0c6a1e-8d0b-4c0e-9a55-3f1d2f7f6b21\n" +
+		"2026-12-21T12:36:59Z  wrap             1  -\n"
+	if out := runRypt(t, 0, "audit-log"); out != want {
+		t.Errorf("output:\n%swant:\n%s", out, want)
+	}
+	if out := runRypt(t, 1, "audit-log", "-k", otherKeyID); !strings.Contains(out, otherKeyID+": rypt: status 404") {
+		t.Errorf("output = %q", out)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	if out := runRypt(t, 0, "version"); !strings.HasPrefix(out, "rypt ") || len(out) < len("rypt x\n") {
 		t.Errorf("output = %q", out)
@@ -469,6 +488,8 @@ func TestUsage(t *testing.T) {
 		{"check", testKeyID},
 		{"metrics", "-k", ""},
 		{"metrics", testKeyID},
+		{"audit-log", "-k", ""},
+		{"audit-log", testKeyID},
 		{"decrypt", filepath.Dir(path) + "/.rypt"},
 	} {
 		runRypt(t, 2, args...)

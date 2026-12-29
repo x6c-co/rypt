@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	testKeyID = "b304a5c5-e2f4-4073-bb10-2bbd8ddb0714"
+	testKeyID     = "b304a5c5-e2f4-4073-bb10-2bbd8ddb0714"
+	testRequestID = "5f0c6a1e-8d0b-4c0e-9a55-3f1d2f7f6b21"
 
 	// 32 bytes of '*', from the examples in api.yaml.
 	testDataKey = "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio="
@@ -112,6 +113,7 @@ func TestWrap(t *testing.T) {
 				if string(body) != tt.wantBody {
 					t.Errorf("body = %s, want %s", body, tt.wantBody)
 				}
+				w.Header().Set("X-Request-Id", testRequestID)
 				io.WriteString(w, tt.response)
 			}))
 			defer srv.Close()
@@ -128,6 +130,9 @@ func TestWrap(t *testing.T) {
 			if !bytes.Equal(res.DataKey, tt.wantDataKey) {
 				t.Errorf("DataKey = %v, want %v", res.DataKey, tt.wantDataKey)
 			}
+			if res.RequestID != testRequestID {
+				t.Errorf("RequestID = %q, want %q", res.RequestID, testRequestID)
+			}
 		})
 	}
 }
@@ -139,9 +144,9 @@ func TestWrapAPIError(t *testing.T) {
 		body   string
 		want   Error
 	}{
-		{"unauthorized", 401, `{"error":"unauthorized"}`, Error{401, "unauthorized"}},
-		{"not found", 404, `{"error":"not found"}`, Error{404, "not found"}},
-		{"not JSON", 502, `<html>bad gateway</html>`, Error{502, ""}},
+		{"unauthorized", 401, `{"error":"unauthorized"}`, Error{StatusCode: 401, Message: "unauthorized"}},
+		{"not found", 404, `{"error":"not found"}`, Error{StatusCode: 404, Message: "not found"}},
+		{"not JSON", 502, `<html>bad gateway</html>`, Error{StatusCode: 502}},
 	}
 
 	for _, tt := range tests {
@@ -159,6 +164,39 @@ func TestWrapAPIError(t *testing.T) {
 				t.Errorf("err = %+v, want %+v", *apiErr, tt.want)
 			}
 		})
+	}
+}
+
+func TestErrorRequestID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Request-Id", testRequestID)
+		w.WriteHeader(500)
+		io.WriteString(w, `{"error":"internal server error"}`)
+	}))
+	defer srv.Close()
+
+	err := New("test-key", WithURL(srv.URL)).CheckAPIKey(context.Background())
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.RequestID != testRequestID {
+		t.Errorf("err = %+v, want request ID %s", err, testRequestID)
+	}
+}
+
+func TestErrorString(t *testing.T) {
+	tests := []struct {
+		err  Error
+		want string
+	}{
+		{Error{StatusCode: 502}, "rypt: status 502"},
+		{Error{StatusCode: 404, Message: "not found"}, "rypt: status 404: not found"},
+		{Error{StatusCode: 500, RequestID: "id"}, "rypt: status 500 (request ID id)"},
+		{Error{StatusCode: 404, Message: "not found", RequestID: "id"}, "rypt: status 404: not found (request ID id)"},
+	}
+
+	for _, tt := range tests {
+		if got := tt.err.Error(); got != tt.want {
+			t.Errorf("%+v: %q, want %q", tt.err, got, tt.want)
+		}
 	}
 }
 
@@ -202,6 +240,7 @@ func serveExpecting(t *testing.T, method, path, body, response string) *Client {
 		if string(got) != body {
 			t.Errorf("body = %s, want %s", got, body)
 		}
+		w.Header().Set("X-Request-Id", testRequestID)
 		io.WriteString(w, response)
 	}))
 	t.Cleanup(srv.Close)
@@ -219,6 +258,9 @@ func TestUnwrap(t *testing.T) {
 	}
 	if want := bytes.Repeat([]byte("*"), 32); !bytes.Equal(res.DataKey, want) {
 		t.Errorf("DataKey = %v, want %v", res.DataKey, want)
+	}
+	if res.RequestID != testRequestID {
+		t.Errorf("RequestID = %q, want %q", res.RequestID, testRequestID)
 	}
 }
 
@@ -268,6 +310,24 @@ func TestGetKeyMetrics(t *testing.T) {
 	}
 }
 
+func TestGetKeyAuditLog(t *testing.T) {
+	c := serveExpecting(t, "GET", "/v1/keys/"+testKeyID+"/audit-log", "", `{"entries":[
+		{"operation":"unwrap","version":2,"created_at":"2026-12-21T12:40:10.654321Z","request_id":"5f0c6a1e-8d0b-4c0e-9a55-3f1d2f7f6b21"},
+		{"operation":"wrap","version":1,"created_at":"2026-12-21T12:36:59.123456Z","request_id":null}]}`)
+
+	got, err := c.GetKeyAuditLog(context.Background(), testKeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []AuditLogEntry{
+		{"unwrap", 2, time.Date(2026, 12, 21, 12, 40, 10, 654321000, time.UTC), "5f0c6a1e-8d0b-4c0e-9a55-3f1d2f7f6b21"},
+		{"wrap", 1, time.Date(2026, 12, 21, 12, 36, 59, 123456000, time.UTC), ""},
+	}
+	if !slices.Equal(got.Entries, want) {
+		t.Errorf("entries = %+v, want %+v", got.Entries, want)
+	}
+}
+
 func TestRotateKey(t *testing.T) {
 	c := serveExpecting(t, "POST", "/v1/keys/"+testKeyID+"/rotate", "", `{"primary_version":2}`)
 
@@ -296,6 +356,10 @@ var calls = map[string]func(c *Client, keyID string) error{
 	},
 	"GetKeyMetrics": func(c *Client, keyID string) error {
 		_, err := c.GetKeyMetrics(context.Background(), keyID)
+		return err
+	},
+	"GetKeyAuditLog": func(c *Client, keyID string) error {
+		_, err := c.GetKeyAuditLog(context.Background(), keyID)
 		return err
 	},
 	"RotateKey": func(c *Client, keyID string) error {

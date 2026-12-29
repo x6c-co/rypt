@@ -70,14 +70,21 @@ func New(apiKey string, opts ...Option) *Client {
 type Error struct {
 	StatusCode int
 	Message    string // empty if the response had no error message
+	// RequestID identifies the request in the API's logs. It is empty if the
+	// response had no request ID, such as one from a proxy.
+	RequestID string
 }
 
 func (e *Error) Error() string {
-	if e.Message == "" {
-		return fmt.Sprintf("rypt: status %d", e.StatusCode)
+	s := fmt.Sprintf("rypt: status %d", e.StatusCode)
+	if e.Message != "" {
+		s += ": " + e.Message
+	}
+	if e.RequestID != "" {
+		s += " (request ID " + e.RequestID + ")"
 	}
 
-	return fmt.Sprintf("rypt: status %d: %s", e.StatusCode, e.Message)
+	return s
 }
 
 // CheckAPIKey returns nil if the API accepts the client's API key.
@@ -85,7 +92,7 @@ func (c *Client) CheckAPIKey(ctx context.Context) error {
 	var res struct {
 		Message string `json:"message"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/", nil, &res); err != nil {
+	if _, err := c.do(ctx, http.MethodGet, "/", nil, &res); err != nil {
 		return err
 	}
 
@@ -108,6 +115,8 @@ type WrapResponse struct {
 	// DataKey is set only if the server generated the data key.
 	DataKey        []byte `json:"data_key"`
 	WrappedDataKey []byte `json:"wrapped_data_key"`
+	// RequestID identifies this wrap in the key's [AuditLog].
+	RequestID string `json:"-"`
 }
 
 // Wrap encrypts a data key with the key wr.KeyID.
@@ -118,7 +127,8 @@ func (c *Client) Wrap(ctx context.Context, wr WrapRequest) (*WrapResponse, error
 	}
 
 	var res WrapResponse
-	if err := c.do(ctx, http.MethodPost, path+"/wrap", wr, &res); err != nil {
+	res.RequestID, err = c.do(ctx, http.MethodPost, path+"/wrap", wr, &res)
+	if err != nil {
 		return nil, err
 	}
 
@@ -139,6 +149,8 @@ type UnwrapRequest struct {
 
 type UnwrapResponse struct {
 	DataKey []byte `json:"data_key"`
+	// RequestID identifies this unwrap in the key's [AuditLog].
+	RequestID string `json:"-"`
 }
 
 // Unwrap decrypts a wrapped data key that [Client.Wrap] made with the key
@@ -153,7 +165,8 @@ func (c *Client) Unwrap(ctx context.Context, ur UnwrapRequest) (*UnwrapResponse,
 	}
 
 	var res UnwrapResponse
-	if err := c.do(ctx, http.MethodPost, path+"/unwrap", ur, &res); err != nil {
+	res.RequestID, err = c.do(ctx, http.MethodPost, path+"/unwrap", ur, &res)
+	if err != nil {
 		return nil, err
 	}
 
@@ -179,7 +192,7 @@ func (c *Client) GetKey(ctx context.Context, keyID string) (*Key, error) {
 	}
 
 	var res Key
-	if err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
+	if _, err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
 		return nil, err
 	}
 
@@ -206,7 +219,39 @@ func (c *Client) GetKeyMetrics(ctx context.Context, keyID string) (*KeyMetrics, 
 	}
 
 	var res KeyMetrics
-	if err := c.do(ctx, http.MethodGet, path+"/metrics", nil, &res); err != nil {
+	if _, err := c.do(ctx, http.MethodGet, path+"/metrics", nil, &res); err != nil {
+		return nil, err
+	}
+
+	return &res, nil
+}
+
+type AuditLog struct {
+	// Entries has the latest 100 wraps and unwraps, newest first. It is empty
+	// if the key has not been used.
+	Entries []AuditLogEntry `json:"entries"`
+}
+
+type AuditLogEntry struct {
+	Operation string `json:"operation"` // "wrap" or "unwrap"
+	// Version is the key version that was used.
+	Version   int32     `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+	// RequestID is empty if the key was used before the API recorded request
+	// IDs.
+	RequestID string `json:"request_id"`
+}
+
+// GetKeyAuditLog returns the latest wraps and unwraps done with a key. Failed
+// requests are not in the log, and an entry can occasionally be missing.
+func (c *Client) GetKeyAuditLog(ctx context.Context, keyID string) (*AuditLog, error) {
+	path, err := keyPath(keyID)
+	if err != nil {
+		return nil, err
+	}
+
+	var res AuditLog
+	if _, err := c.do(ctx, http.MethodGet, path+"/audit-log", nil, &res); err != nil {
 		return nil, err
 	}
 
@@ -230,7 +275,7 @@ func (c *Client) RotateKey(ctx context.Context, keyID string) (*RotateKeyRespons
 	}
 
 	var res RotateKeyResponse
-	if err := c.do(ctx, http.MethodPost, path+"/rotate", nil, &res); err != nil {
+	if _, err := c.do(ctx, http.MethodPost, path+"/rotate", nil, &res); err != nil {
 		return nil, err
 	}
 
@@ -246,19 +291,20 @@ func keyPath(keyID string) (string, error) {
 }
 
 // do sends in as JSON, if it is not nil, and decodes the response into out.
-func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+// It returns the ID that the API gave the request.
+func (c *Client) do(ctx context.Context, method, path string, in, out any) (requestID string, err error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return fmt.Errorf("rypt: encode request: %w", err)
+			return "", fmt.Errorf("rypt: encode request: %w", err)
 		}
 		body = bytes.NewReader(b)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.url+path, body)
 	if err != nil {
-		return fmt.Errorf("rypt: create request: %w", err)
+		return "", fmt.Errorf("rypt: create request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	if in != nil {
@@ -267,10 +313,11 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("rypt: send request: %w", err)
+		return "", fmt.Errorf("rypt: send request: %w", err)
 	}
 	defer res.Body.Close()
 
+	requestID = res.Header.Get("X-Request-Id")
 	resBody := io.LimitReader(res.Body, maxResponseSize)
 
 	if res.StatusCode < 200 || res.StatusCode > 299 {
@@ -280,12 +327,16 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		// The status is enough if the body is not the API's JSON, such as
 		// a proxy's error page.
 		_ = json.NewDecoder(resBody).Decode(&e)
-		return &Error{StatusCode: res.StatusCode, Message: e.Error}
+		return "", &Error{
+			StatusCode: res.StatusCode,
+			Message:    e.Error,
+			RequestID:  requestID,
+		}
 	}
 
 	if err := json.NewDecoder(resBody).Decode(out); err != nil {
-		return fmt.Errorf("rypt: decode response: %w", err)
+		return "", fmt.Errorf("rypt: decode response: %w", err)
 	}
 
-	return nil
+	return requestID, nil
 }

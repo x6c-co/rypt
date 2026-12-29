@@ -40,6 +40,10 @@ use that key. `rypt metrics` shows how many times each version of the key has
 wrapped and unwrapped a data key, which is once for each file encrypted or
 decrypted. A count can be slightly low.
 
+`rypt audit-log` shows the latest 100 of those wraps and unwraps, newest first,
+with the time in UTC, the version of the key, and the ID of the API request. An
+entry can occasionally be missing.
+
 `rypt help` lists the flags. They go before the file.
 
 - The original file is kept. An existing output file is only replaced with
@@ -156,9 +160,11 @@ Store an ID for the data key with each value, so that you can change to a new
 data key later. `RotateKey` does not change data keys. Do not encrypt more than
 2^32 values with one data key, counting updates.
 
-`GetKey` and `GetKeyMetrics` return information about a key, `RotateKey` adds a
-version to it, and `CheckAPIKey` checks the API key. An error response from the
-API is a `*rypt.Error`, with the status code. The API is described in
+`GetKey`, `GetKeyMetrics` and `GetKeyAuditLog` return information about a key,
+`RotateKey` adds a version to it, and `CheckAPIKey` checks the API key. An error
+response from the API is a `*rypt.Error`, with the status code and the ID of the
+request, which identifies it in the API's logs. `Wrap` and `Unwrap` return the ID
+of their request too, which finds them in the audit log. The API is described in
 [api.yaml](api.yaml).
 
 The client needs TLS 1.3 or later. It uses the proxy in `HTTPS_PROXY`, if that

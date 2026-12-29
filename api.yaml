@@ -3,22 +3,27 @@ info:
   title: rypt.sh API
   version: 0.1.0
   description: |
-    Wraps and unwraps data keys with an account's keys.
+    Wraps and unwraps data keys with an account's encryption keys.
 
-    Every request needs an API key, sent as `Authorization: Bearer <api key>`.
+    Every request except `GET /health` needs an API key, sent as
+    `Authorization: Bearer <api key>`.
 
-    An account has keys, each at `/v1/keys/{id}`. A key has one or more key
-    versions: 256-bit AES keys that the server stores encrypted by the root
-    key, a Cloud KMS key held in an HSM. Wrapping a data key encrypts it with
-    the key's primary key version. A wrapped data key records the version
-    number of the key version that encrypted it, so it still unwraps after
-    the key is rotated. Only the account that owns a key can use it. The
-    server does not store data keys or wrapped data keys.
+    An account has encryption keys, each at `/v1/keys/{id}`. An encryption
+    key has one or more versions: 256-bit AES keys that the server stores
+    encrypted by the root key, a Cloud KMS key held in an HSM. Wrapping a
+    data key encrypts it with the encryption key's primary version. A wrapped
+    data key records the number of the version that encrypted it, so it still
+    unwraps after the encryption key is rotated. Only the account that owns
+    an encryption key can use it. The server does not store data keys or
+    wrapped data keys.
 
     Data keys and wrapped data keys travel as standard base64 with padding.
     Every response is JSON, errors included; an error body has one field,
     `error`. A path that does not exist returns 404, and a method a path does
     not support returns 405 with an `Allow` header.
+
+    Every response has an `X-Request-Id` header, a UUID that the server makes
+    for the request. The server ignores any `X-Request-Id` the client sends.
 servers:
   - url: https://api.rypt.sh
 security:
@@ -32,6 +37,9 @@ paths:
       responses:
         "200":
           description: The API key is valid.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
           content:
             application/json:
               schema:
@@ -40,18 +48,38 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/InternalServerError"
+  /health:
+    get:
+      operationId: health
+      summary: Check that the server is up
+      description: >-
+        Needs no API key. It does not check the database or Cloud KMS.
+      security: []
+      responses:
+        "200":
+          description: The server is up.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
   /v1/keys/{id}:
     parameters:
       - $ref: "#/components/parameters/KeyID"
     get:
       operationId: getKey
-      summary: Get a key
+      summary: Get an encryption key
       description: >-
-        Returns information about a key. The response never includes key
-        material.
+        Returns information about an encryption key. The response never
+        includes the encryption key itself.
       responses:
         "200":
-          description: The key was found.
+          description: The encryption key was found.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
           content:
             application/json:
               schema:
@@ -71,15 +99,18 @@ paths:
       - $ref: "#/components/parameters/KeyID"
     get:
       operationId: getKeyMetrics
-      summary: Get a key's metrics
+      summary: Get an encryption key's metrics
       description: >-
-        Returns how many times each version of a key has wrapped and
-        unwrapped a data key. Failed requests are not counted. A count can
-        occasionally be slightly low, because a wrap or unwrap still succeeds
-        if the server cannot record it.
+        Returns how many times each version of an encryption key has wrapped
+        and unwrapped a data key. Failed requests are not counted. A count
+        can occasionally be slightly low, because a wrap or unwrap still
+        succeeds if the server cannot record it.
       responses:
         "200":
-          description: The key was found.
+          description: The encryption key was found.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
           content:
             application/json:
               schema:
@@ -98,20 +129,60 @@ paths:
           $ref: "#/components/responses/KeyNotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
+  /v1/keys/{id}/audit-log:
+    parameters:
+      - $ref: "#/components/parameters/KeyID"
+    get:
+      operationId: getKeyAuditLog
+      summary: Get an encryption key's audit log
+      description: >-
+        Returns the latest 100 wraps and unwraps done with an encryption key,
+        newest first. Failed requests are not in the log. An entry can
+        occasionally be missing, because a wrap or unwrap still succeeds if
+        the server cannot record it.
+      responses:
+        "200":
+          description: The encryption key was found.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLog"
+              example:
+                entries:
+                  - operation: unwrap
+                    version: 1
+                    created_at: "2026-12-21T12:40:10.654321Z"
+                    request_id: 5f0c6a1e-8d0b-4c0e-9a55-3f1d2f7f6b21
+                  - operation: wrap
+                    version: 1
+                    created_at: "2026-12-21T12:36:59.123456Z"
+                    request_id: null
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/KeyNotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /v1/keys/{id}/rotate:
     parameters:
       - $ref: "#/components/parameters/KeyID"
     post:
       operationId: rotateKey
-      summary: Rotate a key
+      summary: Rotate an encryption key
       description: >-
-        Adds a new key version to the key and makes it the primary key
+        Adds a new version to the encryption key and makes it the primary
         version, so later wraps use it. Data keys wrapped by earlier versions
         still unwrap. Every successful request adds a version, so repeating a
-        request rotates the key again. The request has no body.
+        request rotates the encryption key again. The request has no body.
       responses:
         "200":
-          description: The key was rotated.
+          description: The encryption key was rotated.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
           content:
             application/json:
               schema:
@@ -131,8 +202,9 @@ paths:
       operationId: wrapDataKey
       summary: Wrap a data key
       description: |
-        Encrypts a data key with the key's primary key version and returns
-        the wrapped data key, which only this key can unwrap.
+        Encrypts a data key with the encryption key's primary version and
+        returns the wrapped data key, which only this encryption key can
+        unwrap.
 
         If the request has no data key (no body, an empty object, or an empty
         `data_key`), the server generates a random 32-byte data key and
@@ -155,6 +227,8 @@ paths:
         "200":
           description: The data key was wrapped.
           headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
             Cache-Control:
               $ref: "#/components/headers/NoStore"
           content:
@@ -176,6 +250,9 @@ paths:
             The body is not a JSON object of the right shape (an unknown
             field, or a data key that is not valid base64), or the data key is
             longer than 1024 bytes.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
           content:
             application/json:
               schema:
@@ -203,7 +280,7 @@ paths:
       summary: Unwrap a data key
       description: >-
         Returns the data key inside a wrapped data key that
-        `POST /v1/keys/{id}/wrap` made with the same key.
+        `POST /v1/keys/{id}/wrap` made with the same encryption key.
       requestBody:
         required: true
         content:
@@ -216,6 +293,8 @@ paths:
         "200":
           description: The data key was unwrapped.
           headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
             Cache-Control:
               $ref: "#/components/headers/NoStore"
           content:
@@ -228,8 +307,11 @@ paths:
           description: >-
             The body is not a JSON object of the right shape,
             `wrapped_data_key` is missing or empty, or the wrapped data key
-            cannot be unwrapped with this key: another key made it, or it was
-            changed.
+            cannot be unwrapped with this encryption key: another encryption
+            key made it, or it was changed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestID"
           content:
             application/json:
               schema:
@@ -258,7 +340,7 @@ components:
       name: id
       in: path
       required: true
-      description: The ID of one of the account's keys.
+      description: The ID of one of the account's encryption keys.
       schema:
         type: string
         format: uuid
@@ -268,8 +350,15 @@ components:
       scheme: bearer
       description: An API key issued to the account.
   headers:
+    RequestID:
+      description: >-
+        A UUID that the server makes for the request. Every response has it.
+      required: true
+      schema:
+        type: string
+        format: uuid
     NoStore:
-      description: The response holds key material, so it must not be cached.
+      description: The response can hold a data key, so it must not be cached.
       schema:
         type: string
         const: no-store
@@ -284,18 +373,18 @@ components:
         id:
           type: string
           format: uuid
-          description: The key's ID.
+          description: The encryption key's ID.
         primary_version:
           type: integer
           format: int32
           minimum: 1
           description: >-
-            The version number of the key's primary key version, the one that
+            The number of the encryption key's primary version, the one that
             wraps data keys.
         created_at:
           type: string
           format: date-time
-          description: When the key was created, in UTC.
+          description: When the encryption key was created, in UTC.
     KeyMetrics:
       type: object
       required:
@@ -305,8 +394,8 @@ components:
           type: array
           minItems: 1
           description: >-
-            Every version of the key, in order of version number, including
-            versions that have not been used.
+            Every version of the encryption key, in order of version number,
+            including versions that have not been used.
           items:
             type: object
             required:
@@ -329,6 +418,49 @@ components:
                 format: int64
                 minimum: 0
                 description: How many wrapped data keys this version has unwrapped.
+    AuditLog:
+      type: object
+      required:
+        - entries
+      properties:
+        entries:
+          type: array
+          maxItems: 100
+          description: >-
+            The latest wraps and unwraps, newest first. Empty if the
+            encryption key has not been used.
+          items:
+            type: object
+            required:
+              - operation
+              - version
+              - created_at
+              - request_id
+            properties:
+              operation:
+                type: string
+                enum:
+                  - wrap
+                  - unwrap
+                description: What the encryption key was used for.
+              version:
+                type: integer
+                format: int32
+                minimum: 1
+                description: The number of the version that was used.
+              created_at:
+                type: string
+                format: date-time
+                description: When the encryption key was used, in UTC.
+              request_id:
+                type:
+                  - string
+                  - "null"
+                format: uuid
+                description: >-
+                  The `X-Request-Id` of the request that used the encryption
+                  key, or null if it was used before request IDs were
+                  recorded.
     RotateKeyResponse:
       type: object
       required:
@@ -339,8 +471,8 @@ components:
           format: int32
           minimum: 1
           description: >-
-            The version number of the new key version, which is now the key's
-            primary key version.
+            The number of the new version, which is now the encryption key's
+            primary version.
     WrapRequest:
       type: object
       additionalProperties: false
@@ -387,7 +519,7 @@ components:
       contentEncoding: base64
       description: >-
         An opaque wrapped data key from `POST /v1/keys/{id}/wrap`. Only the
-        key that made it can unwrap it.
+        encryption key that made it can unwrap it.
     HelloResponse:
       type: object
       required:
@@ -397,6 +529,14 @@ components:
           type: string
           examples:
             - Hello, World!
+    HealthResponse:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          const: ok
     Error:
       type: object
       required:
@@ -409,6 +549,8 @@ components:
     Unauthorized:
       description: The `Authorization` header is missing, or the API key is not valid.
       headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestID"
         WWW-Authenticate:
           schema:
             type: string
@@ -421,8 +563,11 @@ components:
             error: unauthorized
     KeyNotFound:
       description: >-
-        The account has no key with this ID. An ID that is not a UUID gets
-        the same response.
+        The account has no encryption key with this ID. An ID that is not a
+        UUID gets the same response.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestID"
       content:
         application/json:
           schema:
@@ -431,6 +576,9 @@ components:
             error: not found
     ContentTooLarge:
       description: The request body is larger than 8 KiB.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestID"
       content:
         application/json:
           schema:
@@ -439,6 +587,9 @@ components:
             error: request entity too large
     InternalServerError:
       description: The server failed, for example in a call to Cloud KMS.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestID"
       content:
         application/json:
           schema:
